@@ -12,3 +12,4 @@
 - 2026-12-21: Phone feels smoother after the fix; "doesn't detect what or where I'm looking at" -> gaze: glow/highlight + shape reacts (spins faster, wobbles) + gaze dot; 9-dot calibration.
 - 2026-12-21: Gaze engine: WebEyeTrack (MIT, Vanderbilt et al., 2025) vendored; its worker also supplies the head landmarks (one face model).
 - 2026-12-21: "Eye tracking needs major improvements": points at wrong spot, jumpy, laggy. Screenshot: tracking 2 fps on the Galaxy A16 with WebEyeTrack's CNN. Picked "Both": head aiming + better calibration. WebEyeTrack removed (too heavy for his phone).
+- 2026-12-21: "I want the seamless feel of being able to keep my head still but the pointer move to where I'm looking" -> model-based eye gaze: eye-in-head angle learned from iris + eyeLook blendshapes, composed with head pose geometrically; calibrate with head still.

@@ -10,7 +10,7 @@ async function create(files, modelPath, delegate) {
     baseOptions: { modelAssetPath: modelPath, delegate },
     runningMode: 'VIDEO',
     numFaces: 1,
-    outputFaceBlendshapes: false,
+    outputFaceBlendshapes: true, // Google's eyeLook* scores: learned eye-direction signals
     outputFacialTransformationMatrixes: true, // head pose, for head aiming
   });
 }
@@ -34,7 +34,13 @@ self.onmessage = async (e) => {
       if (!detector) return;
       const res = detector.detectForVideo(bitmap, timestamp);
       const m = res.facialTransformationMatrixes?.[0];
-      self.postMessage({ type: 'landmarks', landmarks: res.faceLandmarks?.[0] || null, pose: m ? Array.from(m.data) : null, timestamp });
+      const cats = res.faceBlendshapes?.[0]?.categories;
+      let look = null;
+      if (cats) {
+        look = {};
+        for (const c of cats) if (c.categoryName.startsWith('eyeLook') || c.categoryName.startsWith('eyeBlink')) look[c.categoryName] = c.score;
+      }
+      self.postMessage({ type: 'landmarks', landmarks: res.faceLandmarks?.[0] || null, pose: m ? Array.from(m.data) : null, look, timestamp });
     } catch (err) {
       self.postMessage({ type: 'landmarks', landmarks: null, timestamp, error: String(err && err.message || err) });
     } finally {

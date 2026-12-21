@@ -18,6 +18,7 @@ export class Tracker {
     this.lastTs = 0;
     this.landmarks = null;   // latest face (array of {x,y,z}) or null
     this.pose = null;        // latest 4x4 face transform (column-major, 16 numbers) or null
+    this.look = null;        // latest eye blendshape scores
     this.fresh = false;      // a new result arrived since the last update()
     this.lastSeen = 0;       // performance.now() of the last result with a face
     this.delegate = '';
@@ -62,6 +63,7 @@ export class Tracker {
     if (now - this._t0 >= 1000) { this.rate = Math.round((this._n * 1000) / (now - this._t0)); this._n = 0; this._t0 = now; }
     this.landmarks = d.landmarks && d.landmarks.length >= 478 ? d.landmarks : null;
     this.pose = this.landmarks ? d.pose : null;
+    this.look = this.landmarks ? d.look : null; // eyeLook*/eyeBlink* scores 0..1
     this.error = d.error || '';
     this.fresh = true;
     if (this.landmarks) this.lastSeen = now;

@@ -14,6 +14,8 @@
 
 - Gaze rework (2026-12-21): WebEyeTrack removed (2 fps on Hunter's phone). Head aim + iris features + ridge regression on the landmark worker (now also outputs the head pose matrix); stare-based 9-dot calibration (~15 samples/dot, adaptive up to 2.5 s on slow tracking); tap-to-learn; One Euro pointer; Settings shows sample count + calibration error. Tracker loads in ~7 s instead of ~17 s headless.
 
+- Eyes-only gaze (2026-12-21): model-based gaze (head pose x learned eye-in-head angle), eyeLook blendshapes added as features, head-still calibration, glance-aware One Euro. Unit-tested: head still + eye features move the pointer to the right spot; head turned 8 deg + moved still lands on target.
+
 ## Next
 - Hunter tests real face tracking on phone + Chromebook (feel, distance accuracy, jitter).
 - Hunter tests gaze on phone; check the Settings fps line (gaze adds a CNN per frame).

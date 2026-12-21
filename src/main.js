@@ -5,7 +5,7 @@ import { IrisEye, cameraOffset, eyeToScreen, clamp } from './headmath.js';
 import { OneEuro3, Predictor } from './filter.js';
 import { createGridScene } from './scenes/grid.js';
 import { pickTarget, GazeSelector, GazeModel, CALIB_POINTS } from './gaze.js';
-import { gazeFeatures, eyeOpenness } from './gazefeatures.js';
+import { eyeFeatures, eyeOpenness, headFrame, anglesTo, gazeOnScreen } from './gazefeatures.js';
 
 const $ = (id) => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -38,10 +38,11 @@ const state = {
   gazeTarget: null,       // index of the shape being looked at
 };
 // Gaze: screen point (px) from the tracker, eased per frame; enabled after calibration (or skip).
-const gz = { x: 0, y: 0, tx: 0, ty: 0, has: false, seenAt: 0, enabled: false, calibrated: 0, forced: false, feat: null, featAt: 0, open: null };
+const gz = { x: 0, y: 0, tx: 0, ty: 0, has: false, seenAt: 0, enabled: false, calibrated: 0, forced: false, feat: null, E: null, H: null, featAt: 0, open: null };
 const gazeModel = new GazeModel({ lambda: 1 });
-// The pointer is smoothed with a One Euro filter (steady when still, quick when moving).
-const gazeFilt = new OneEuro3({ minCutoff: 0.9, beta: 0.006, dCutoff: 1 });
+// Pointer smoothing (One Euro): heavy while your eyes rest on one spot, near-instant
+// when they jump somewhere else (eye jumps are hundreds of px in a few frames).
+const gazeFilt = new OneEuro3({ minCutoff: 0.5, beta: 0.004, dCutoff: 1 });
 let lastGazeAt = 0;
 const selector = new GazeSelector({ dwellMs: 200, releaseMs: 350 });
 
@@ -136,12 +137,17 @@ function updateHead(now, dt) {
           track.push(eyeToScreen(state.camEye, camOffset(), state.center, settings.strength), now);
         }
         gz.open = eyeOpenness(tracker.landmarks, video.videoWidth / video.videoHeight);
-        const f = gazeFeatures(tracker.landmarks, tracker.pose, video.videoWidth, video.videoHeight);
-        if (f) { gz.feat = f; gz.featAt = now; }
-        const p = f && gazeModel.ready && !gz.forced ? gazeModel.predict(f) : null;
-        if (p) {
-          // Keep the pointer on (or just past) the screen, then smooth it.
-          const x = clamp(p[0], -0.05, 1.05) * innerWidth, y = clamp(p[1], -0.05, 1.05) * innerHeight;
+        const f = eyeFeatures(tracker.landmarks, tracker.look, video.videoWidth, video.videoHeight);
+        const H = headFrame(tracker.pose);
+        // Eye position in the screen frame (true geometry: no recenter, no depth strength).
+        const e = state.camEye ? eyeToScreen(state.camEye, camOffset(), { x: 0, y: 0 }, 1) : null;
+        if (f && H && e) { gz.feat = f; gz.H = H; gz.E = [e.x, e.y, e.z]; gz.featAt = now; }
+        const ab = f && H && e && gazeModel.ready && !gz.forced ? gazeModel.predict(f) : null;
+        const hit = ab ? gazeOnScreen(gz.E, H, ab[0], ab[1]) : null;
+        if (hit) {
+          // Screen cm -> px, keep it on (or just past) the screen, then smooth it.
+          const x = clamp(hit[0] / state.W + 0.5, -0.05, 1.05) * innerWidth;
+          const y = clamp(0.5 - hit[1] / state.H, -0.05, 1.05) * innerHeight;
           if (!gz.has) gazeFilt.reset();
           const sm = gazeFilt.filter({ x, y, z: 0 }, lastGazeAt ? (now - lastGazeAt) / 1000 : 0);
           lastGazeAt = now;
@@ -353,6 +359,20 @@ $('resetSettings').addEventListener('click', () => {
 let calibrating = false;
 function waitTap(el) { return new Promise((r) => el.addEventListener('click', r, { once: true })); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A point given as screen fractions (0..1, y down) in screen-frame cm.
+const screenCm = (fx, fy) => [(fx - 0.5) * state.W, (0.5 - fy) * state.H, 0];
+// Average miss on the calibration samples, as a fraction of the screen's longer side.
+function calibError() {
+  if (!gazeModel.ready || !gazeModel.calib.length) return null;
+  let sum = 0, n = 0;
+  for (const c of gazeModel.calib) {
+    const ab = gazeModel.predict(c.f), p = gazeOnScreen(c.x.E, c.x.H, ab[0], ab[1]);
+    if (!p) continue;
+    const q = screenCm(...c.x.at);
+    sum += Math.hypot(p[0] - q[0], p[1] - q[1]) / Math.max(state.W, state.H); n++;
+  }
+  return n ? sum / n : null;
+}
 async function collectAt(fx, fy) {
   // Wait out the eye jump to the dot, then take every fresh frame with open eyes:
   // about a second on a quick phone, longer (up to 2.5 s) if tracking is slow.
@@ -361,7 +381,11 @@ async function collectAt(fx, fy) {
   let last = gz.featAt, n = 0;
   for (;;) {
     await sleep(16);
-    if (gz.featAt !== last && gz.feat) { last = gz.featAt; gazeModel.addCalib(gz.feat.slice(), [fx, fy]); n++; }
+    if (gz.featAt !== last && gz.feat) {
+      last = gz.featAt;
+      const t = anglesTo(gz.E, screenCm(fx, fy), gz.H);
+      if (t) { gazeModel.addCalib(gz.feat.slice(), t, { E: gz.E, H: gz.H, at: [fx, fy] }); n++; }
+    }
     const t = performance.now() - t0;
     if ((n >= 15 && t >= 900) || t >= 2500) return n;
   }
@@ -403,15 +427,20 @@ async function runCalibration() {
   dot.hidden = true; box.hidden = true; calibrating = false;
   gazeModel.fit();
   gz.enabled = gazeModel.ready;
+  gz.error = calibError();
   selector.reset();
-  const pct = gazeModel.error === null ? '' : ` (calibration error about ${Math.round(gazeModel.error * 100)}% of the screen)`;
+  const pct = gz.error === null ? '' : ` (off by about ${Math.round(gz.error * 100)}% of the screen)`;
   toast(`Gaze ready${pct}. Tap shapes you look at to make it sharper`);
 }
 
 // Learning from use: when you tap a shape, you're looking at it. That tap becomes a sample.
 canvas.addEventListener('pointerdown', (e) => {
   if (state.mode !== 'camera' || !gazeModel.ready || !gz.feat || performance.now() - gz.featAt > 300) return;
-  gazeModel.addTap(gz.feat.slice(), [e.clientX / innerWidth, e.clientY / innerHeight]);
+  const at = [e.clientX / innerWidth, e.clientY / innerHeight];
+  const t = anglesTo(gz.E, screenCm(...at), gz.H);
+  if (!t) return;
+  gazeModel.addTap(gz.feat.slice(), t, { E: gz.E, H: gz.H, at });
+  gz.error = calibError();
   toast('Got it: gaze tuned to that spot');
 });
 
@@ -434,7 +463,7 @@ function adapt() {
   const el = $('stats');
   if (el && !$('settings').hidden) {
     const ear = gz.open ? ` · eyes ${gz.open.map((v) => v.toFixed(2)).join('/')}` : '';
-    const g = gazeModel.ready ? ` · gaze ${gazeModel.count} samples, ~${Math.round((gazeModel.error || 0) * 100)}% error` : ' · gaze not calibrated';
+    const g = gazeModel.ready ? ` · gaze ${gazeModel.count} samples, ~${Math.round((gz.error || 0) * 100)}% off` : ' · gaze not calibrated';
     const err = tracker?.error ? ` · error: ${tracker.error}` : '';
     el.textContent = `Screen ${state.fps} fps · tracking ${tracker ? tracker.rate : 0} fps (${tracker?.delegate || 'off'}) · quality ${dpr}x${renderer.shadowMap.enabled ? '' : ', no shadows'}${g}${ear}${err}`;
   }
@@ -493,7 +522,7 @@ window.advanceTime = (ms) => {
 window.render_game_to_text = () => JSON.stringify({
   mode: state.mode, status: state.status, scene: active.name, kind: KIND, delegate: tracker?.delegate || '', trackFps: tracker?.rate || 0, dpr, shadows: renderer.shadowMap.enabled,
   eye: { x: +state.eye.x.toFixed(2), y: +state.eye.y.toFixed(2), z: +state.eye.z.toFixed(2) },
-  gaze: { on: gz.enabled && gz.has, x: Math.round(gz.x), y: Math.round(gz.y), ready: gazeModel.ready, calibrated: gz.calibrated, samples: gazeModel.count, error: gazeModel.error, open: gz.open, trackFps: tracker?.rate || 0 },
+  gaze: { on: gz.enabled && gz.has, x: Math.round(gz.x), y: Math.round(gz.y), ready: gazeModel.ready, calibrated: gz.calibrated, samples: gazeModel.count, error: gz.error ?? null, open: gz.open, trackFps: tracker?.rate || 0, blendshapes: tracker?.look ? Object.keys(tracker.look).length : 0 },
   lookingAt: state.gazeTarget === null ? null : active.objects[state.gazeTarget].name,
   screenCm: { W: +state.W.toFixed(2), H: +state.H.toFixed(2) }, t: +state.t.toFixed(2), fps: state.fps,
 });

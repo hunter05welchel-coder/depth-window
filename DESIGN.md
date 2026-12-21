@@ -31,12 +31,13 @@ Both ways: rooms go back behind the screen, a few objects float in front of it (
 - Touch: drag in no-camera mode; on-screen buttons >= 44 px.
 
 ## Eye gaze (built)
-- One light model (MediaPipe Face Landmarker + head pose matrix) at full camera speed drives both the 3D window and the gaze pointer.
-- Features: head aim (where the face's forward ray crosses the screen plane, Project Gameface idea) + iris offset inside each eye (scaled by distance) + eyelid opening.
-- Per-person ridge regression (WebGazer-style) fitted on a 9-dot calibration: tap a dot, keep looking ~1 s, ~15 samples per dot. Taps on the scene during use add samples (count 3x) and refit.
-- Pointer: One Euro filter, then eased per frame. Looking at a shape: glow + halo, faster spin, wobble; floor shapes turn and hop. Gaze dot toggle in Settings.
+- One light model (MediaPipe Face Landmarker + head pose matrix + eye blendshapes) at full camera speed drives both the 3D window and the gaze pointer.
+- Model-based gaze: the gaze ray = head pose turned by the eye-in-head angle, cast from the eye position (cm) onto the screen plane. Only the eye-in-head angle is learned (ridge regression on iris offset in each eye, eyelid opening, Google's eyeLook* scores). Head still + eyes move = pointer moves; head moves = geometry handles it.
+- Calibration: 9 dots, head still, eyes only; tap a dot and keep looking ~1 s (~15 samples per dot, up to 2.5 s if tracking is slow). Taps on the scene during use add samples (3x) and refit.
+- Pointer: One Euro (minCutoff 0.5 Hz, beta 0.004 px/s): steady on a fixation, near-instant on an eye jump; eased per frame. Looking at a shape: glow + halo, faster spin, wobble; floor shapes turn and hop.
 - Picking is forgiving: nearest on-screen outline within ~12% of the screen, 200 ms dwell, 350 ms release.
-- Tried and removed: WebEyeTrack (BlazeGaze CNN) ran at 2 fps on the Galaxy A16.
+- Physical limit on a phone: the iris moves ~2-4 px on camera across the whole screen, so expect zone-level accuracy (about a 3x4 grid), not pixel-precise.
+- Tried and removed: WebEyeTrack (BlazeGaze CNN) ran at 2 fps on the Galaxy A16. Head-aim regression (v2) needed head movement to move the pointer.
 
 ## Later list
 - Scenes 2-4.

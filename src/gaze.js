@@ -103,10 +103,11 @@ export class GazeModel {
   reset() { this.calib = []; this.taps = []; this.m = null; this.error = null; }
   get ready() { return !!this.m; }
   get count() { return this.calib.length + this.taps.length; }
-  addCalib(f, t) { this.calib.push({ f, t }); }
+  // f = features, t = target outputs, x = anything the caller wants kept with the sample.
+  addCalib(f, t, x = null) { this.calib.push({ f, t, x }); }
   // A tap is a strong hint (you look where you tap): it counts three times.
-  addTap(f, t) {
-    this.taps.push({ f, t });
+  addTap(f, t, x = null) {
+    this.taps.push({ f, t, x });
     if (this.taps.length > this.maxTaps) this.taps.shift();
     if (this.m) this.fit();
   }
@@ -114,7 +115,7 @@ export class GazeModel {
     const rows = [...this.calib, ...this.taps.flatMap((s) => [s, s, s])];
     if (rows.length < 12) return false;
     this.m = ridgeFit(rows.map((r) => r.f), rows.map((r) => r.t), this.lambda);
-    // Average miss on the calibration samples, as a fraction of the screen diagonal-ish.
+    // Average miss on the calibration samples, in output units.
     let e = 0;
     for (const r of this.calib) { const p = ridgePredict(this.m, r.f); e += Math.hypot(p[0] - r.t[0], p[1] - r.t[1]); }
     this.error = this.calib.length ? e / this.calib.length : null;

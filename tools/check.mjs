@@ -218,7 +218,8 @@ if (want(7) && fs.existsSync(FACE)) {
     await page.waitForFunction(() => JSON.parse(render_game_to_text()).status === 'tracking', null, { timeout: 60000 });
     await page.waitForTimeout(1500);
     const g0 = (await text(page)).gaze;
-    ok(`synthetic face: status tracking (eye openness ${g0.open && g0.open.map((v) => v.toFixed(2)).join('/')}, ${g0.trackFps} tracking fps)`);
+    ok(`synthetic face: status tracking (eye openness ${g0.open && g0.open.map((v) => v.toFixed(2)).join('/')}, ${g0.trackFps} tracking fps, ${g0.blendshapes} eye blendshapes)`);
+    if (g0.blendshapes < 8) fail(`eye blendshapes missing (${g0.blendshapes})`);
     await page.screenshot({ path: `${SHOTS}/calib-intro.png` });
     await page.tap('#calStart');
     for (let i = 1; i <= 9; i++) {

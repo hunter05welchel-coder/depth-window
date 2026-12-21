@@ -4,7 +4,7 @@ import * as THREE from '../lib/three.core.js';
 import { IrisEye, irisSizePx, focalPx, cameraOffset, eyeToScreen, frustum, IRIS_DIAMETER_CM } from '../src/headmath.js';
 import { OneEuro, Predictor } from '../src/filter.js';
 import { pickTarget, GazeSelector, CALIB_POINTS, ridgeFit, ridgePredict, GazeModel } from '../src/gaze.js';
-import { irisInEye, headAim, eyeOpenness, gazeFeatures } from '../src/gazefeatures.js';
+import { irisInEye, eyeOpenness, eyeFeatures, headFrame, anglesTo, gazeOnScreen } from '../src/gazefeatures.js';
 
 let n = 0;
 const near = (a, b, eps, msg) => { assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`); };
@@ -196,12 +196,60 @@ test('iris in eye: looking to image-right gives +gx, looking down +gy; openness 
   assert.ok(o[0] > 0.2 && o[0] < 0.5, `openness ${o}`);
 });
 
-test('head aim: facing the camera aims at the face position; turning moves the aim', () => {
-  // column-major 4x4: forward (col 2) and position (col 3, cm, camera looks down -z)
-  const pose = (fx, fy) => { const f = Math.hypot(fx, fy, 1); return [1, 0, 0, 0, 0, 1, 0, 0, fx / f, fy / f, 1 / f, 0, 2, -3, -40, 1]; };
-  const a = headAim(pose(0, 0)); near(a.aimX, 2, 1e-9, 'x'); near(a.aimY, -3, 1e-9, 'y'); near(a.dist, 40, 1e-9, 'dist');
-  const b = headAim(pose(0.1, 0)); near(b.aimX, 2 + 4, 1e-9, 'turned 0.1 rad-ish over 40 cm');
-  assert.equal(gazeFeatures(eyesFace(0), pose(0, 0), 640, 480).length, 5);
+// MediaPipe-style pose (column-major 4x4, camera space: x image-right, y up, looking down -z)
+// for a head turned by yaw/pitch (radians) at camera-space position t (cm).
+function mpPose(yaw, pitch, t) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  // R = Ry(yaw) * Rx(pitch); columns are the face axes in camera space (+z out of the face).
+  const R = [[cy, sy * sp, sy * cp], [0, cp, -sp], [-sy, cy * sp, cy * cp]];
+  return [R[0][0], R[1][0], R[2][0], 0, R[0][1], R[1][1], R[2][1], 0, R[0][2], R[1][2], R[2][2], 0, t[0], t[1], t[2], 1];
+}
+
+test('head frame: a face looking at the camera looks into the screen', () => {
+  const H = headFrame(mpPose(0, 0, [0, 0, -40]));
+  near(H.f[2], -1, 1e-9, 'f into screen'); near(Math.abs(H.r[0]), 1, 1e-9, 'r sideways'); near(H.u[1], 1, 1e-9, 'u up');
+});
+
+test('gaze geometry round trip: angles to a point and back land on the point', () => {
+  for (const [yaw, pitch] of [[0, 0], [0.2, -0.1], [-0.3, 0.25]]) {
+    const H = headFrame(mpPose(yaw, pitch, [0, 0, -35]));
+    const E = [1.5, -2, 30], T = [2.2, 4.1, 0];
+    const [a, b] = anglesTo(E, T, H);
+    const p = gazeOnScreen(E, H, a, b);
+    near(p[0], T[0], 1e-9, 'x'); near(p[1], T[1], 1e-9, 'y');
+  }
+});
+
+test('eyes only: head still, eye features alone move the pointer; head turns are handled by geometry', () => {
+  // Pretend eye features are linear in the true eye-in-head angles (+ noise),
+  // the way iris offset and eyeLook scores behave for small eye turns.
+  const feats = (a, b, noise) => { const j = () => (Math.random() - 0.5) * noise; return [a * 0.9 + j(), -b * 0.7 + j(), 0.3 + b * 0.15 + j(), a * 3 + j(), b * 3 + j()]; };
+  const W = 6.9, Hs = 15;
+  const gm = new GazeModel({ lambda: 0.01 });
+  // Calibrate with the head held still.
+  const H0 = headFrame(mpPose(0, 0, [0, 0, -30])), E0 = [0, 8, 30];
+  for (const [fx, fy] of CALIB_POINTS) {
+    const T = [(fx - 0.5) * W, (0.5 - fy) * Hs, 0];
+    for (let k = 0; k < 15; k++) { const [a, b] = anglesTo(E0, T, H0); gm.addCalib(feats(a, b, 0.004), [a, b]); }
+  }
+  gm.fit();
+  // Same head, eyes moved to two different spots: the pointer follows the eyes.
+  const T1 = [-2, 4, 0], T2 = [2, -5, 0];
+  const p1 = gazeOnScreen(E0, H0, ...gm.predict(feats(...anglesTo(E0, T1, H0), 0)));
+  const p2 = gazeOnScreen(E0, H0, ...gm.predict(feats(...anglesTo(E0, T2, H0), 0)));
+  near(p1[0], T1[0], 0.2, 'eyes-only x1'); near(p1[1], T1[1], 0.2, 'eyes-only y1');
+  near(p2[0], T2[0], 0.2, 'eyes-only x2'); near(p2[1], T2[1], 0.2, 'eyes-only y2');
+  // Head turned 8 deg and moved, looking at T1: still lands on T1.
+  const H1 = headFrame(mpPose(0.14, -0.05, [3, -1, -34])), E1 = [-3, 7, 34];
+  const p3 = gazeOnScreen(E1, H1, ...gm.predict(feats(...anglesTo(E1, T1, H1), 0)));
+  near(p3[0], T1[0], 0.3, 'head moved x'); near(p3[1], T1[1], 0.3, 'head moved y');
+});
+
+test('eye features: 5 numbers, null during a blink', () => {
+  assert.equal(eyeFeatures(eyesFace(0), null, 640, 480).length, 5);
+  const shut = eyesFace(0); shut[159] = { x: 0.40, y: 0.449, z: 0 }; shut[145] = { x: 0.40, y: 0.451, z: 0 };
+  shut[386] = { x: 0.60, y: 0.449, z: 0 }; shut[374] = { x: 0.60, y: 0.451, z: 0 };
+  assert.equal(eyeFeatures(shut, null, 640, 480), null);
 });
 
 test('gaze model: fits calibration samples and predicts the right dot', () => {
