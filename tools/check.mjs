@@ -216,7 +216,9 @@ if (want(7) && fs.existsSync(FACE)) {
     await page.waitForSelector('#calIntro:not([hidden])', { timeout: 150000 });
     ok(`gaze model loaded (WebEyeTrack) after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     await page.waitForFunction(() => JSON.parse(render_game_to_text()).status === 'tracking', null, { timeout: 60000 });
-    ok('synthetic face: status tracking');
+    await page.waitForTimeout(1500);
+    const g0 = (await text(page)).gaze;
+    ok(`synthetic face: status tracking (eyes ${g0.eyes}, openness ${g0.ear && g0.ear.map((v) => v.toFixed(2)).join('/')})`);
     await page.screenshot({ path: `${SHOTS}/calib-intro.png` });
     await page.tap('#calStart');
     for (let i = 1; i <= 9; i++) {

@@ -112,6 +112,10 @@ export default class WebEyeTrack {
   public maxPoints: number = 5;
   public clickTTL: number = 60; // Time-to-live for click points in seconds
   public clickDebounceMs: number = 300;
+  // Depth Window patch: eyes count as closed only when BOTH are below this
+  // (a blink), so closing one eye for the 3D effect does not switch gaze off.
+  public earClosed: number = 0.15;
+  public lastEAR: number[] = [0, 0];
   public readonly options: EfficiencyOptions;
 
   // Hardware-independent work counters (for benchmarking)
@@ -485,9 +489,11 @@ export default class WebEyeTrack {
 
     // Compute the EAR ratio to determine if the eyes are open or closed
     let gaze_state: 'open' | 'closed' = 'open';
-    const leftEAR = computeEAR(result.faceLandmarks[0], 'left');
-    const rightEAR = computeEAR(result.faceLandmarks[0], 'right');
-    if ( leftEAR < 0.2 || rightEAR < 0.2) {
+    const aspect = ((input as any).width || 1) / ((input as any).height || 1);
+    const leftEAR = computeEAR(result.faceLandmarks[0], 'left', aspect);
+    const rightEAR = computeEAR(result.faceLandmarks[0], 'right', aspect);
+    this.lastEAR = [leftEAR, rightEAR];
+    if (leftEAR < this.earClosed && rightEAR < this.earClosed) {
       gaze_state = 'closed';
     }
     // gaze_state = 'closed';

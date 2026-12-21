@@ -69,7 +69,7 @@ export class Tracker {
         } else if (d.type === 'error') { clearTimeout(timer); reject(new Error(d.message)); }
         else if (d.type === 'result' || d.type === 'landmarks') this._onResult(d);
         else if (d.type === 'skipped') this.inFlight = false;
-        else if (d.type === 'calibrated') { const r = this._calib; this._calib = null; r?.(d.n); }
+        else if (d.type === 'calibrated') { const r = this._calib; this._calib = null; r?.(d); }
       };
       w.postMessage({ type: 'init', payload });
     });
@@ -82,6 +82,9 @@ export class Tracker {
     if (now - this._t0 >= 1000) { this.rate = Math.round((this._n * 1000) / (now - this._t0)); this._n = 0; this._t0 = now; }
     this.landmarks = d.landmarks && d.landmarks.length >= 478 ? d.landmarks : null;
     this.gaze = this.landmarks && d.gaze ? d.gaze : null;
+    this.eyes = d.eyes || (this.landmarks ? 'open' : 'none'); // 'open' | 'closed' | 'none'
+    this.ear = d.ear || null;                                  // eye openness [left, right]
+    this.error = d.error || '';
     this.fresh = true;
     if (this.landmarks) this.lastSeen = now;
   }
@@ -106,13 +109,13 @@ export class Tracker {
   }
 
   // Calibration sample: the person is looking at (x, y) in [-0.5, 0.5], +y down.
-  // Resolves with the number of stored samples (or -1 on failure).
+  // Resolves with { n: samples stored, reason?: 'eyes' | 'error' | 'timeout', error? }.
   calibrate(x, y) {
-    if (!this.hasGaze) return Promise.resolve(-1);
+    if (!this.hasGaze) return Promise.resolve({ n: -1, reason: 'error', error: 'no gaze model' });
     return new Promise((resolve) => {
       this._calib = resolve;
       this.worker.postMessage({ type: 'calib', payload: { x, y } });
-      setTimeout(() => { if (this._calib === resolve) { this._calib = null; resolve(-1); } }, 8000);
+      setTimeout(() => { if (this._calib === resolve) { this._calib = null; resolve({ n: -1, reason: 'timeout' }); } }, 8000);
     });
   }
 

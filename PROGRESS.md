@@ -10,6 +10,8 @@
 
 - Eye gaze (2026-12-21): WebEyeTrack worker (MediaPipe + BlazeGaze CNN) feeds head tracking AND gaze; 9-dot calibration overlay; nearest-outline picking with dwell; glow halo + emissive, faster spin + wobble, floor shapes hop; gaze dot (toggle in Settings); recalibrate in Settings. Falls back to head-only worker if the gaze model fails. Verified end to end with a synthetic face video (calibration 9/9, head swing, gaze on).
 
+- Calibration fix (2026-12-21): Hunter's phone stuck on dot 1. Causes found: WebEyeTrack's eye-openness (EAR) used per-axis normalised landmarks, so portrait phone frames read eyes ~25% more closed (threshold 0.2 -> 'closed', no gaze); and its click debounce/proximity rule ignored every retry at the same dot. Fixed: EAR in pixel aspect, closed only when both eyes < 0.15 (one-eye viewing still works), calibration uses the latest open-eye frame directly with a reason on failure; eye openness + errors shown in Settings.
+
 ## Next
 - Hunter tests real face tracking on phone + Chromebook (feel, distance accuracy, jitter).
 - Hunter tests gaze on phone; check the Settings fps line (gaze adds a CNN per frame).

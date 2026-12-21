@@ -338,6 +338,7 @@ $('resetSettings').addEventListener('click', () => {
 // Look at each dot and tap it: each tap gives WebEyeTrack one "you were looking here"
 // sample, which personalises its gaze model to your eyes and this screen.
 let calibrating = false;
+let calibMisses = 0;
 function waitTap(el) { return new Promise((r) => el.addEventListener('click', r, { once: true })); }
 async function runCalibration() {
   if (!tracker?.hasGaze || calibrating) return;
@@ -364,16 +365,21 @@ async function runCalibration() {
       const faceOk = performance.now() - tracker.lastSeen < 1500; // face seen in the last moment
       if (!faceOk) { msg.textContent = "Can't see your face: hold still, look at the dot, tap again"; continue; }
       dot.classList.add('busy');
-      const n = await tracker.calibrate(fx - 0.5, fy - 0.5);
+      const res = await tracker.calibrate(fx - 0.5, fy - 0.5);
       dot.classList.remove('busy');
-      if (n >= i + 1) { gz.calibrated = n; break; }
-      msg.textContent = "Didn't catch that: keep your eyes open on the dot and tap again";
+      if (res.n >= i + 1) { gz.calibrated = res.n; break; }
+      calibMisses++;
+      msg.textContent = res.reason === 'error'
+        ? `Gaze model error: ${res.error || 'unknown'}. Tap again`
+        : res.reason === 'timeout'
+          ? 'That took too long: tap the dot again'
+          : "Your eyes look closed to the camera: hold the phone up at eye level, eyes open, and tap again";
     }
   }
   dot.hidden = true; box.hidden = true; calibrating = false;
   gz.enabled = true;
   selector.reset();
-  toast('Gaze calibrated. Look at a shape. Close one eye for the strongest 3D');
+  toast('Gaze calibrated: look at a shape. Closing one eye makes the 3D pop more');
 }
 
 $('calibBtn').addEventListener('click', () => { $('settings').hidden = true; runCalibration(); });
@@ -394,7 +400,9 @@ function adapt() {
   }
   const el = $('stats');
   if (el && !$('settings').hidden) {
-    el.textContent = `Screen ${state.fps} fps · tracking ${tracker ? tracker.rate : 0} fps (${tracker?.delegate || 'off'}${tracker?.hasGaze ? ', gaze ' + tracker.backend : ', no gaze'}) · quality ${dpr}x${renderer.shadowMap.enabled ? '' : ', no shadows'}`;
+    const ear = tracker?.ear ? ` · eyes ${tracker.eyes} ${tracker.ear.map((v) => v.toFixed(2)).join('/')}` : '';
+    const err = tracker?.error ? ` · error: ${tracker.error}` : '';
+    el.textContent = `Screen ${state.fps} fps · tracking ${tracker ? tracker.rate : 0} fps (${tracker?.delegate || 'off'}${tracker?.hasGaze ? ', gaze ' + tracker.backend : ', no gaze'}) · quality ${dpr}x${renderer.shadowMap.enabled ? '' : ', no shadows'}${ear}${err}`;
   }
 }
 
@@ -451,7 +459,7 @@ window.advanceTime = (ms) => {
 window.render_game_to_text = () => JSON.stringify({
   mode: state.mode, status: state.status, scene: active.name, kind: KIND, delegate: tracker?.delegate || '', trackFps: tracker?.rate || 0, dpr, shadows: renderer.shadowMap.enabled,
   eye: { x: +state.eye.x.toFixed(2), y: +state.eye.y.toFixed(2), z: +state.eye.z.toFixed(2) },
-  gaze: { on: gz.enabled && gz.has, x: Math.round(gz.x), y: Math.round(gz.y), model: !!tracker?.hasGaze, calibrated: gz.calibrated },
+  gaze: { on: gz.enabled && gz.has, x: Math.round(gz.x), y: Math.round(gz.y), model: !!tracker?.hasGaze, calibrated: gz.calibrated, eyes: tracker?.eyes || '', ear: tracker?.ear || null },
   lookingAt: state.gazeTarget === null ? null : active.objects[state.gazeTarget].name,
   screenCm: { W: +state.W.toFixed(2), H: +state.H.toFixed(2) }, t: +state.t.toFixed(2), fps: state.fps,
 });
