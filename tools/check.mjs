@@ -158,6 +158,22 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
   await browser.close();
 }
 
+// 5) No WebGL at all: the start card explains instead of leaving dead buttons.
+{
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
+  const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
+  await page.addInitScript(() => {
+    const orig = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : orig.call(this, t, ...a); };
+  });
+  await page.goto(URL0);
+  await page.waitForTimeout(1000);
+  const msg = await page.locator('#start p').textContent();
+  const dis = await page.locator('#startManual').isDisabled();
+  if (!/WebGL/.test(msg) || !dis) fail(`no-WebGL message missing (${msg})`); else ok('no WebGL: start card explains it');
+  await browser.close();
+}
+
 server.close();
 if (failures.length) { console.log(`\n${failures.length} check(s) failed`); process.exit(1); }
 console.log('\nall browser checks passed');

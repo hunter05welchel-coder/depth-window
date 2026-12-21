@@ -36,7 +36,16 @@ const state = {
 
 // ---------- three.js ----------
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (err) {
+  // No WebGL (graphics turned off, or a browser without a GPU): say so instead of dead buttons.
+  $('start').querySelector('p').textContent = "This browser can't run 3D graphics (WebGL is turned off or unavailable). Try Chrome on your phone or computer.";
+  $('startCam').disabled = $('startManual').disabled = true;
+  $('startCam').style.opacity = $('startManual').style.opacity = 0.4;
+  throw err;
+}
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1;
