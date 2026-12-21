@@ -1,0 +1,362 @@
+import * as THREE from 'three';
+import { CFG } from './config.js';
+import { frameCorners } from '../lib/addons/CameraUtils.js';
+import { IrisEye, cameraOffset, eyeToScreen, clamp } from './headmath.js';
+import { OneEuro3 } from './filter.js';
+import { createGridScene } from './scenes/grid.js';
+
+const $ = (id) => document.getElementById(id);
+const TEST = new URLSearchParams(location.search).has('test');
+const KIND = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 700 ? 'phone' : 'desktop';
+
+// ---------- settings (remembered per browser) ----------
+const saved = (() => { try { return JSON.parse(localStorage.getItem('depthwin') || '{}'); } catch { return {}; } })();
+const settings = {
+  strength: saved.strength ?? CFG.strength,
+  cmPerPx: saved.cmPerPx ?? CFG.cmPerPx,
+  smooth: saved.smooth ?? 0.5,
+};
+const saveSettings = () => { try { localStorage.setItem('depthwin', JSON.stringify(settings)); } catch {} };
+
+// ---------- state ----------
+const defaultDist = CFG.defaultDistCm[KIND];
+const state = {
+  mode: 'start',          // start | camera | manual | test
+  status: 'idle',         // idle | loading | tracking | searching | manual | error
+  eye: { x: 0, y: 0, z: defaultDist },  // eye relative to screen centre, cm
+  camEye: null,           // filtered eye in camera space
+  center: { x: 0, y: 0 }, // recenter offset
+  manual: { x: 0, y: 0 },
+  t: 0,
+  W: 1, H: 1,
+  faceSeen: false,
+  reacquireAt: 0,
+  fps: 0,
+};
+
+// ---------- three.js ----------
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const camera = new THREE.PerspectiveCamera();
+const scenes = [createGridScene(renderer)];
+let active = scenes[0];
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, CFG.maxDpr));
+  renderer.setSize(w, h, false);
+  state.W = w * settings.cmPerPx;
+  state.H = h * settings.cmPerPx;
+  active.build(state.W, state.H);
+}
+
+// The screen is a W x H rectangle at z = 0. three.js's own frameCorners (Kooima's
+// generalized perspective projection) builds the off-axis frustum through it from the eye.
+const BL = new THREE.Vector3(), BR = new THREE.Vector3(), TL = new THREE.Vector3();
+function applyCamera() {
+  const e = state.eye;
+  camera.position.set(e.x, e.y, Math.max(e.z, CFG.minDistCm * 0.5));
+  camera.near = CFG.near; camera.far = CFG.far;
+  BL.set(-state.W / 2, -state.H / 2, 0);
+  BR.set(state.W / 2, -state.H / 2, 0);
+  TL.set(-state.W / 2, state.H / 2, 0);
+  frameCorners(camera, BL, BR, TL);
+  camera.updateMatrixWorld(true);
+}
+
+// ---------- tracking ----------
+let tracker = null;
+const filt = new OneEuro3(CFG.filter);
+const irisEye = new IrisEye();
+let lastDetect = 0;
+const video = $('cam');
+
+function applySmoothing() {
+  // smooth 0 = raw and twitchy, 1 = very steady but slower
+  filt.set({ minCutoff: 3 - settings.smooth * 2.6, beta: CFG.filter.beta });
+}
+applySmoothing();
+
+function camOffset() {
+  const angle = (screen.orientation && screen.orientation.angle) || 0;
+  return cameraOffset(KIND, angle, state.W, state.H, CFG.camGapCm[KIND]);
+}
+
+function ingestLandmarks(lm, vw, vh, now) {
+  const dt = lastDetect ? (now - lastDetect) / 1000 : 0;
+  const raw = irisEye.update(lm, vw, vh, CFG.dfovDeg[KIND], dt * 1000);
+  if (!raw) return false;
+  raw.z = clamp(raw.z, CFG.minDistCm, CFG.maxDistCm);
+  lastDetect = now;
+  state.camEye = filt.filter(raw, dt);
+  return true;
+}
+
+const lerp = (a, b, k) => a + (b - a) * k;
+function easeEye(target, k) {
+  state.eye.x = lerp(state.eye.x, target.x, k);
+  state.eye.y = lerp(state.eye.y, target.y, k);
+  state.eye.z = lerp(state.eye.z, target.z, k);
+}
+
+function updateHead(now, dt) {
+  if (state.mode === 'camera' && tracker) {
+    if (tracker.update()) {
+      if (tracker.landmarks) {
+        if (!state.faceSeen) { state.faceSeen = true; state.reacquireAt = now; filt.reset(); irisEye.reset(); lastDetect = 0; }
+        ingestLandmarks(tracker.landmarks, video.videoWidth, video.videoHeight, now);
+      } else if (now - tracker.lastSeen > CFG.lostFaceMs) {
+        state.faceSeen = false;
+      }
+    }
+    if (state.faceSeen && state.camEye) {
+      const target = eyeToScreen(state.camEye, camOffset(), state.center, settings.strength);
+      // Glide in for a quarter second after the face is (re)found, then follow exactly.
+      const k = Math.min(1, (now - state.reacquireAt) / 250);
+      easeEye(target, k < 1 ? k * 0.35 : 1);
+      setStatus('tracking');
+    } else {
+      easeEye({ x: 0, y: 0, z: defaultDist }, 1 - Math.exp(-dt * CFG.returnRate));
+      setStatus('searching');
+    }
+    drawDots();
+  } else if (state.mode === 'start') {
+    // Behind the start card the view sways on its own, so the depth shows before any tap.
+    const sway = { x: Math.sin(state.t * 0.6) * state.W * 0.35, y: Math.sin(state.t * 0.37) * state.H * 0.15, z: defaultDist };
+    easeEye(sway, 1 - Math.exp(-dt * 4));
+  } else if (state.mode === 'manual') {
+    const target = { x: state.manual.x * settings.strength, y: state.manual.y * settings.strength, z: defaultDist };
+    easeEye(target, 1 - Math.exp(-dt * 12));
+  }
+}
+
+// ---------- camera preview dots ----------
+const dots = $('dots');
+const dctx = dots.getContext('2d');
+function drawDots() {
+  if ($('preview').hidden) return;
+  const w = dots.width = dots.clientWidth * 2, h = dots.height = dots.clientHeight * 2;
+  dctx.clearRect(0, 0, w, h);
+  const lm = tracker && state.faceSeen ? tracker.landmarks : null;
+  if (!lm) return;
+  const pts = [lm[468], lm[473]];
+  dctx.fillStyle = '#2a6bff';
+  for (const p of pts) { dctx.beginPath(); dctx.arc(p.x * w, p.y * h, 5, 0, 7); dctx.fill(); }
+  dctx.fillStyle = '#ff3b4e';
+  dctx.beginPath(); dctx.arc((pts[0].x + pts[1].x) / 2 * w, (pts[0].y + pts[1].y) / 2 * h, 6, 0, 7); dctx.fill();
+}
+
+// ---------- UI ----------
+const STATUS_TEXT = {
+  idle: '', loading: 'Loading face tracker…', tracking: 'Tracking your eyes',
+  searching: 'Looking for your face…', manual: '', error: '',
+};
+const TOUCH = matchMedia('(pointer: coarse)').matches;
+const LOOK_HINT = TOUCH ? 'drag to look around' : 'move the mouse to look around';
+STATUS_TEXT.manual = 'No camera: ' + LOOK_HINT;
+const ON_PAGES = /github\.io$/.test(location.hostname);
+const PAGES_URL = 'https://hunter05welchel-coder.github.io/depth-window/';
+function setStatus(s, text) {
+  if (state.status === s && !text) return;
+  state.status = s;
+  $('status').textContent = text || STATUS_TEXT[s];
+  $('status').dataset.s = s;
+}
+
+function recenter() {
+  if (state.mode === 'camera' && state.camEye && state.faceSeen) {
+    const o = camOffset();
+    state.center = { x: state.camEye.x + o.x, y: state.camEye.y + o.y };
+    toast('Centered: this spot is now straight ahead');
+  } else {
+    state.manual = { x: 0, y: 0 };
+    state.center = { x: 0, y: 0 };
+    toast('Centered');
+  }
+}
+
+// The button bar fades after a few seconds so nothing sits in front of the window.
+let idleTimer = 0;
+function wake() {
+  const b = $('bar');
+  b.classList.remove('idle');
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if ($('settings').hidden) b.classList.add('idle'); }, 4000);
+}
+addEventListener('pointerdown', wake, true);
+addEventListener('keydown', wake, true);
+addEventListener('mousemove', (e) => { if (innerHeight - e.clientY < 140) wake(); });
+
+let toastTimer = 0;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg; el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+async function startCamera() {
+  $('start').hidden = true;
+  $('hud').hidden = false;
+  wake();
+  setStatus('loading');
+  try {
+    const { Tracker } = await import('./tracker.js');
+    tracker = new Tracker(video);
+    await tracker.startCamera();
+    await tracker.loadModel(() => setStatus('loading'));
+    state.mode = 'camera';
+    state.faceSeen = false;
+    setStatus('searching');
+    toast('Close one eye for the strongest 3D');
+  } catch (err) {
+    tracker?.stop();
+    tracker = null;
+    const blocked = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError' || err.message === 'no-camera-api');
+    startManual(blocked
+      ? `Camera blocked here, so ${LOOK_HINT}.`
+      : `Face tracker could not start, so ${LOOK_HINT}.`);
+    if (blocked && !ON_PAGES) $('pagesLink').hidden = false;
+    console.warn('camera start failed:', err && (err.name || err.message));
+  }
+}
+
+function startManual(msg) {
+  $('start').hidden = true;
+  $('hud').hidden = false;
+  wake();
+  state.mode = 'manual';
+  setStatus('manual', msg);
+  $('previewBtn').hidden = true;
+}
+
+// Pointer: in no-camera mode, mouse hover or touch drag moves the virtual head.
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, mx: state.manual.x, my: state.manual.y }; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointercancel', () => { drag = null; });
+canvas.addEventListener('pointermove', (e) => {
+  if (state.mode !== 'manual') return;
+  const lim = { x: state.W * 1.2, y: state.H * 1.2 };
+  if (e.pointerType === 'mouse' && !drag) {
+    // Hover: the pointer position is the head position (no click needed).
+    const r = canvas.getBoundingClientRect();
+    state.manual.x = clamp(((e.clientX - r.left) / r.width - 0.5) * 2 * lim.x * 0.6, -lim.x, lim.x);
+    state.manual.y = clamp(-((e.clientY - r.top) / r.height - 0.5) * 2 * lim.y * 0.6, -lim.y, lim.y);
+  } else if (drag) {
+    state.manual.x = clamp(drag.mx + (e.clientX - drag.x) * CFG.dragCmPerPx, -lim.x, lim.x);
+    state.manual.y = clamp(drag.my - (e.clientY - drag.y) * CFG.dragCmPerPx, -lim.y, lim.y);
+  }
+});
+
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  const k = e.key.toLowerCase();
+  if (k === 'r') recenter();
+  else if (k === 'c' && state.mode === 'camera') togglePreview();
+  else if (k === 's') toggleSettings();
+  else if (state.mode === 'manual' && k.startsWith('arrow')) {
+    const step = 1.5;
+    if (k === 'arrowleft') state.manual.x -= step;
+    if (k === 'arrowright') state.manual.x += step;
+    if (k === 'arrowup') state.manual.y += step;
+    if (k === 'arrowdown') state.manual.y -= step;
+  }
+});
+
+function togglePreview() { $('preview').hidden = !$('preview').hidden; }
+function toggleSettings() { $('settings').hidden = !$('settings').hidden; syncSettingsUI(); wake(); }
+
+function syncSettingsUI() {
+  $('strength').value = settings.strength;
+  $('strengthVal').textContent = settings.strength.toFixed(1) + '×';
+  $('size').value = settings.cmPerPx;
+  $('sizeVal').textContent = (innerWidth * settings.cmPerPx).toFixed(1) + ' cm wide';
+  $('smooth').value = settings.smooth;
+  $('smoothVal').textContent = settings.smooth < 0.34 ? 'Snappy' : settings.smooth < 0.67 ? 'Balanced' : 'Steady';
+}
+
+$('startCam').addEventListener('click', startCamera);
+$('startManual').addEventListener('click', () => startManual());
+$('recenterBtn').addEventListener('click', recenter);
+$('previewBtn').addEventListener('click', togglePreview);
+$('settingsBtn').addEventListener('click', toggleSettings);
+$('closeSettings').addEventListener('click', toggleSettings);
+$('fullBtn').addEventListener('click', async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch { toast('Fullscreen is not allowed here'); }
+});
+$('strength').addEventListener('input', (e) => { settings.strength = +e.target.value; saveSettings(); syncSettingsUI(); });
+$('size').addEventListener('input', (e) => { settings.cmPerPx = +e.target.value; saveSettings(); resize(); syncSettingsUI(); });
+$('smooth').addEventListener('input', (e) => { settings.smooth = +e.target.value; applySmoothing(); saveSettings(); syncSettingsUI(); });
+$('resetSettings').addEventListener('click', () => {
+  settings.strength = CFG.strength; settings.cmPerPx = CFG.cmPerPx; settings.smooth = 0.5;
+  applySmoothing(); saveSettings(); resize(); syncSettingsUI();
+});
+
+addEventListener('resize', resize);
+screen.orientation?.addEventListener?.('change', resize);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) last = performance.now(); });
+
+// ---------- loop ----------
+const STEP = 1 / 60;
+let acc = 0, last = performance.now(), manualClock = TEST, fpsAcc = 0, fpsN = 0;
+function render() {
+  active.update(state.t, state.eye);
+  applyCamera();
+  renderer.render(active.scene, camera);
+}
+function frame(now) {
+  const dt = Math.min(0.25, (now - last) / 1000);
+  last = now;
+  if (!manualClock) {
+    acc += dt;
+    while (acc >= STEP) { state.t += STEP; acc -= STEP; }
+    updateHead(now, dt);
+    fpsAcc += dt; fpsN++;
+    if (fpsAcc > 1) { state.fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ---------- test hooks ----------
+window.advanceTime = (ms) => {
+  manualClock = true;
+  const n = Math.max(1, Math.round(ms / (STEP * 1000)));
+  for (let i = 0; i < n; i++) { state.t += STEP; updateHead(performance.now(), STEP); }
+  render();
+};
+window.render_game_to_text = () => JSON.stringify({
+  mode: state.mode, status: state.status, scene: active.name, kind: KIND, delegate: tracker?.delegate || '',
+  eye: { x: +state.eye.x.toFixed(2), y: +state.eye.y.toFixed(2), z: +state.eye.z.toFixed(2) },
+  screenCm: { W: +state.W.toFixed(2), H: +state.H.toFixed(2) }, t: +state.t.toFixed(2), fps: state.fps,
+});
+window.__test = {
+  get state() { return state; },
+  setHead(x, y, z) { state.mode = 'test'; state.eye = { x, y, z }; render(); },
+  ingest(lm, vw, vh) { lastDetect = 0; filt.reset(); irisEye.reset(); return ingestLandmarks(lm, vw, vh, performance.now()) && state.camEye; },
+  // Where the physical screen corners land on the viewport (should be exactly ±1).
+  projectCorners() {
+    applyCamera();
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+      const p = new THREE.Vector3(sx * state.W / 2, sy * state.H / 2, 0).project(camera);
+      return [+p.x.toFixed(6), +p.y.toFixed(6)];
+    });
+  },
+  startManual, recenter,
+};
+
+// Artifact hosts may reload the page on a new version: keep settings across it.
+window.claude?.hot?.snapshot?.(() => ({ ...settings }));
+
+resize();
+syncSettingsUI();
+requestAnimationFrame(frame);

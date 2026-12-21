@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Depth Window</title>
+<meta name="claude:search" content="A head-tracked 3D window: the webcam follows your eyes and redraws a white grid room with black lines from your exact viewpoint, so the screen looks like a real box you can peer into, with glossy chrome shapes floating behind and in front of the glass and resting on the floor. Like Johnny Lee's Wii head-tracking demo, using off-axis perspective and face tracking in the browser.">
+<meta name="theme-color" content="#f3f4f6">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f3f4f6'/%3E%3Cpath d='M6 6h20v20H6zM11 11h10v10H11zM6 6l5 5M26 6l-5 5M6 26l5-5M26 26l-5-5' fill='none' stroke='%23121418' stroke-width='1.6'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:Sora;font-weight:400;font-display:swap;src:url(./lib/fonts/sora-latin-400-normal.woff2) format('woff2')}
+@font-face{font-family:Sora;font-weight:600;font-display:swap;src:url(./lib/fonts/sora-latin-600-normal.woff2) format('woff2')}
+@font-face{font-family:Sora;font-weight:700;font-display:swap;src:url(./lib/fonts/sora-latin-700-normal.woff2) format('woff2')}
+:root{color-scheme:light;--bg:#f3f4f6;--ink:#121418;--dim:#5b6270;--acc:#121418;--panel:rgba(255,255,255,.88);--line:rgba(18,20,24,.14)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Sora,system-ui,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #2a6bff;outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<script type="importmap">{"imports":{"three":"./lib/three.module.js"}}</script>
+</head>
+<body>
+<canvas id="view" style="position:fixed;inset:0;width:100%;height:100%;display:block"></canvas>
+
+<style>
+#start{position:fixed;inset:0;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at center,rgba(243,244,246,.1),rgba(243,244,246,.6))}
+#start .card{width:min(440px,100%);background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:26px 24px;backdrop-filter:blur(8px);box-shadow:0 20px 50px rgba(18,20,24,.18)}
+#start h1{margin:0 0 8px;font-size:clamp(32px,7vw,46px);line-height:1.05;font-weight:700}
+#start p{margin:0 0 18px;color:var(--dim)}
+.primary,.ghost{display:block;width:100%;min-height:52px;border-radius:12px;font-weight:600;font-size:17px}
+.primary{background:var(--acc);color:#fff;border:0;margin-bottom:10px}
+.ghost{background:transparent;border:1px solid var(--line)}
+#start small{display:block;margin-top:14px;color:var(--dim);font-size:13px}
+@media (max-height:480px){
+  #start{padding:10px}
+  #start .card{width:min(560px,100%);padding:14px 18px;display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+  #start h1{grid-column:1/-1;font-size:28px;margin-bottom:4px}
+  #start p{grid-column:1/-1;font-size:14px;margin-bottom:10px}
+  #start .primary,#start .ghost{min-height:46px;font-size:15px;margin:0}
+  #start small{grid-column:1/-1;margin-top:8px;font-size:12px}
+}
+</style>
+<div id="start">
+  <div class="card">
+    <h1>Depth Window</h1>
+    <p>Your screen becomes a window into a real room. Move your head and it shifts like it's actually there.</p>
+    <button class="primary" id="startCam">Start camera</button>
+    <button class="ghost" id="startManual">Try without camera</button>
+    <small>Face tracking runs on your device. No video leaves your browser.</small>
+  </div>
+</div>
+
+<style>
+#hud{position:fixed;inset:0;pointer-events:none}
+#status{position:absolute;top:max(12px,env(safe-area-inset-top));left:12px;max-width:calc(100% - 24px);padding:8px 14px;border-radius:99px;background:var(--panel);font-size:14px;color:var(--dim);box-shadow:0 4px 14px rgba(18,20,24,.1)}
+#status:empty{display:none}
+#status::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:var(--dim);vertical-align:1px}
+#status[data-s=tracking]::before{background:#18b46b}
+#status[data-s=searching]::before,#status[data-s=loading]::before{background:#f0a400}
+#bar{position:absolute;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:6px;padding:6px;border-radius:16px;background:var(--panel);pointer-events:auto;box-shadow:0 6px 20px rgba(18,20,24,.14)}
+#bar button{min-width:44px;min-height:44px;padding:0 14px;border-radius:11px;border:0;background:transparent;font-size:14px;font-weight:600}
+#bar button:hover{background:rgba(18,20,24,.07)}
+#bar{transition:opacity .4s}#bar.idle{opacity:0;pointer-events:none}
+#pagesLink{position:absolute;top:calc(max(12px,env(safe-area-inset-top)) + 46px);left:12px;max-width:calc(100% - 24px);padding:10px 14px;border-radius:12px;background:var(--acc);color:#fff;font-weight:600;font-size:14px;text-decoration:none;pointer-events:auto}
+#toast{position:absolute;left:50%;top:22%;transform:translateX(-50%);padding:10px 16px;border-radius:12px;background:var(--panel);font-size:15px;text-align:center;max-width:90%;box-shadow:0 6px 20px rgba(18,20,24,.14)}
+#preview{position:absolute;right:12px;bottom:max(76px,calc(env(safe-area-inset-bottom) + 76px));width:clamp(110px,22vw,180px);aspect-ratio:4/3;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#000;box-shadow:0 6px 20px rgba(18,20,24,.2)}
+#preview video,#preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+@media (max-width:420px){#bar button{padding:0 10px;font-size:13px}}
+</style>
+<div id="hud" hidden>
+  <div id="status"></div>
+  <a id="pagesLink" href="https://hunter05welchel-coder.github.io/depth-window/" target="_blank" rel="noopener" hidden>Open the face-tracking version</a>
+  <div id="toast" hidden></div>
+  <div id="preview" hidden><video id="cam" playsinline muted></video><canvas id="dots"></canvas></div>
+  <div id="bar">
+    <button id="recenterBtn" title="Recenter (R)">Recenter</button>
+    <button id="previewBtn" title="Camera preview (C)">Camera</button>
+    <button id="settingsBtn" title="Settings (S)">Settings</button>
+    <button id="fullBtn" title="Fullscreen">Full</button>
+  </div>
+</div>
+
+<style>
+#settings{position:fixed;right:12px;top:max(12px,env(safe-area-inset-top));width:min(320px,calc(100% - 24px));max-height:calc(100% - 100px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px;backdrop-filter:blur(8px);box-shadow:0 12px 30px rgba(18,20,24,.16)}
+#settings h2{margin:0 0 12px;font-size:18px;display:flex;justify-content:space-between;align-items:center}
+#settings h2 button{min-width:44px;min-height:44px;border:0;background:transparent;font-size:22px}
+#settings label{display:block;margin:12px 0 4px;font-size:14px;font-weight:600}
+#settings label span{float:right;color:var(--dim);font-weight:400}
+#settings input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+#settings p{margin:2px 0 0;font-size:13px;color:var(--dim)}
+#resetSettings{margin-top:16px;min-height:44px;width:100%;border-radius:10px;border:1px solid var(--line);background:transparent}
+</style>
+<div id="settings" hidden>
+  <h2>Settings <button id="closeSettings" aria-label="Close settings">×</button></h2>
+  <label for="strength">Depth strength <span id="strengthVal"></span></label>
+  <input id="strength" type="range" min="0.5" max="3" step="0.1">
+  <p>1× is true-to-life. Higher makes the room swing more.</p>
+  <label for="size">Screen size <span id="sizeVal"></span></label>
+  <input id="size" type="range" min="0.008" max="0.032" step="0.0005">
+  <p>Match your real screen width for the most convincing depth.</p>
+  <label for="smooth">Smoothing <span id="smoothVal"></span></label>
+  <input id="smooth" type="range" min="0" max="1" step="0.05">
+  <button id="resetSettings">Reset to defaults</button>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

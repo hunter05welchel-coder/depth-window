@@ -1,0 +1,12 @@
+{
+  "name": "depth-window",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Head-tracked 3D window: webcam eye tracking + off-axis perspective",
+  "scripts": {
+    "unit": "node tools/unit.mjs",
+    "check": "node tools/unit.mjs && NODE_PATH=$(npm root -g) node tools/check.mjs"
+  },
+  "license": "MIT"
+}

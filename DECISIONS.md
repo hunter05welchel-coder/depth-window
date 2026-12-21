@@ -1,0 +1,11 @@
+# Decisions
+
+- 2026-12-21: "a visual simulation that uses eye and facial tracking to replicate 3d"
+- 2026-12-21: Scenes — all four, switchable: classic grid room, space diorama, underwater tank, tiny model world.
+- 2026-12-21: Depth — both ways (behind the screen and popping out).
+- 2026-12-21: Devices — phone and Chromebook equally.
+- 2026-12-21: Face does — look around (head/eye position) + eye gaze aiming.
+- 2026-12-21: "I want actual 3d objects, not targets on tall poles" -> glossy shapes, float + spin and rest on the floor, shiny chrome + color.
+- 2026-12-21: "The grid should also be a white room with black lines"
+- 2026-12-21: "Use real code and software that are used to do this same thing, open source" (reference: ElstonWorks short "I Turned My Monitor Into a 3D Window Using a Webcam") -> built on MediaPipe Face Landmarker, three.js CameraUtils.frameCorners (Kooima), True3D Labs Window Mode tracking method (MIT).
+- 2026-12-21: Hosting: public GitHub repo depth-window + GitHub Pages (camera is blocked in Claude artifacts).
