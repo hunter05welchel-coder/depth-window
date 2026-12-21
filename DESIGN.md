@@ -31,9 +31,12 @@ Both ways: rooms go back behind the screen, a few objects float in front of it (
 - Touch: drag in no-camera mode; on-screen buttons >= 44 px.
 
 ## Eye gaze (built)
-- WebEyeTrack: BlazeGaze CNN on the eye patch + head pose, personalised by a 9-dot calibration.
-- Looking at a shape: it glows (emissive + colored halo), spins up to 4x faster and wobbles; floor shapes turn and hop. A gaze dot shows where it thinks you look.
+- One light model (MediaPipe Face Landmarker + head pose matrix) at full camera speed drives both the 3D window and the gaze pointer.
+- Features: head aim (where the face's forward ray crosses the screen plane, Project Gameface idea) + iris offset inside each eye (scaled by distance) + eyelid opening.
+- Per-person ridge regression (WebGazer-style) fitted on a 9-dot calibration: tap a dot, keep looking ~1 s, ~15 samples per dot. Taps on the scene during use add samples (count 3x) and refit.
+- Pointer: One Euro filter, then eased per frame. Looking at a shape: glow + halo, faster spin, wobble; floor shapes turn and hop. Gaze dot toggle in Settings.
 - Picking is forgiving: nearest on-screen outline within ~12% of the screen, 200 ms dwell, 350 ms release.
+- Tried and removed: WebEyeTrack (BlazeGaze CNN) ran at 2 fps on the Galaxy A16.
 
 ## Later list
 - Scenes 2-4.

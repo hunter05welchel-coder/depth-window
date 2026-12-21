@@ -118,7 +118,8 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #2a6b
 #calIntro h2{margin:0 0 6px;font-size:24px}
 #calIntro p{margin:0 0 16px;color:var(--dim)}
 #calDot{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:0;background:radial-gradient(circle,#e8243c 0 7px,rgba(232,36,60,.18) 8px 100%);box-shadow:0 0 0 2px #e8243c inset;animation:pulse 1.2s ease-in-out infinite}
-#calDot.busy{opacity:.4}
+#calDot.collect{animation:shrink 1.2s .25s ease-out forwards}
+@keyframes shrink{to{transform:scale(.35)}}
 @keyframes pulse{50%{transform:scale(.8)}}
 #calMsg{position:absolute;left:50%;top:32%;transform:translateX(-50%);width:min(420px,calc(100% - 32px));text-align:center;font-weight:600;font-size:16px}
 </style>
@@ -126,7 +127,7 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #2a6b
 <div id="calib" hidden>
   <div id="calIntro">
     <h2>Calibrate your gaze</h2>
-    <p>Hold your phone still. Look straight at each red dot and tap it. 9 dots, about 20 seconds.</p>
+    <p>Hold your phone the way you normally do. Tap each red dot, then keep looking at it while it shrinks (about a second). Turning your head a little is fine. 9 dots, about 20 seconds.</p>
     <button class="primary" id="calStart">Start</button>
     <button class="ghost" id="calSkip">Skip for now</button>
   </div>

@@ -12,6 +12,8 @@
 
 - Calibration fix (2026-12-21): Hunter's phone stuck on dot 1. Causes found: WebEyeTrack's eye-openness (EAR) used per-axis normalised landmarks, so portrait phone frames read eyes ~25% more closed (threshold 0.2 -> 'closed', no gaze); and its click debounce/proximity rule ignored every retry at the same dot. Fixed: EAR in pixel aspect, closed only when both eyes < 0.15 (one-eye viewing still works), calibration uses the latest open-eye frame directly with a reason on failure; eye openness + errors shown in Settings.
 
+- Gaze rework (2026-12-21): WebEyeTrack removed (2 fps on Hunter's phone). Head aim + iris features + ridge regression on the landmark worker (now also outputs the head pose matrix); stare-based 9-dot calibration (~15 samples/dot, adaptive up to 2.5 s on slow tracking); tap-to-learn; One Euro pointer; Settings shows sample count + calibration error. Tracker loads in ~7 s instead of ~17 s headless.
+
 ## Next
 - Hunter tests real face tracking on phone + Chromebook (feel, distance accuracy, jitter).
 - Hunter tests gaze on phone; check the Settings fps line (gaze adds a CNN per frame).

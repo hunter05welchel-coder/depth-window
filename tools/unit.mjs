@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import * as THREE from '../lib/three.core.js';
 import { IrisEye, irisSizePx, focalPx, cameraOffset, eyeToScreen, frustum, IRIS_DIAMETER_CM } from '../src/headmath.js';
 import { OneEuro, Predictor } from '../src/filter.js';
-import { pickTarget, GazeSelector, CALIB_POINTS } from '../src/gaze.js';
+import { pickTarget, GazeSelector, CALIB_POINTS, ridgeFit, ridgePredict, GazeModel } from '../src/gaze.js';
+import { irisInEye, headAim, eyeOpenness, gazeFeatures } from '../src/gazefeatures.js';
 
 let n = 0;
 const near = (a, b, eps, msg) => { assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`); };
@@ -164,6 +165,55 @@ test('9 calibration points, all on screen and distinct', () => {
   assert.equal(CALIB_POINTS.length, 9);
   assert.equal(new Set(CALIB_POINTS.map((p) => p.join())).size, 9);
   for (const [x, y] of CALIB_POINTS) assert.ok(x > 0 && x < 1 && y > 0 && y < 1);
+});
+
+test('ridge regression recovers a known linear map', () => {
+  const X = [], Y = [];
+  for (let i = 0; i < 60; i++) {
+    const a = Math.sin(i), b = Math.cos(i * 1.3), c = (i % 7) / 7;
+    X.push([a, b, c]); Y.push([0.5 + 0.3 * a - 0.1 * c, 0.2 + 0.4 * b]);
+  }
+  const m = ridgeFit(X, Y, 1e-6);
+  const p = ridgePredict(m, [0.2, -0.5, 0.3]);
+  near(p[0], 0.5 + 0.06 - 0.03, 1e-4, 'x'); near(p[1], 0.2 - 0.2, 1e-4, 'y');
+});
+
+// Face for feature tests: eye corners/lids/irises in image space (unmirrored camera).
+function eyesFace(irisShift = 0, lift = 0) {
+  const lm = Array.from({ length: 478 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+  const put = (i, x, y) => { lm[i] = { x, y, z: 0 }; };
+  // Person's right eye is on image-left.
+  put(33, 0.36, 0.45); put(133, 0.44, 0.45); put(159, 0.40, 0.435); put(145, 0.40, 0.465);
+  put(362, 0.56, 0.45); put(263, 0.64, 0.45); put(386, 0.60, 0.435); put(374, 0.60, 0.465);
+  put(468, 0.40 + irisShift, 0.45 + lift); put(473, 0.60 + irisShift, 0.45 + lift);
+  return lm;
+}
+
+test('iris in eye: looking to image-right gives +gx, looking down +gy; openness measured', () => {
+  const c = irisInEye(eyesFace(0), 4 / 3), r = irisInEye(eyesFace(0.01), 4 / 3), d = irisInEye(eyesFace(0, 0.008), 4 / 3);
+  near(c.gx, 0, 1e-9, 'centred'); assert.ok(r.gx > 0.05, `right shift ${r.gx}`); assert.ok(d.gy > 0.05, `down shift ${d.gy}`);
+  const o = eyeOpenness(eyesFace(0), 4 / 3);
+  assert.ok(o[0] > 0.2 && o[0] < 0.5, `openness ${o}`);
+});
+
+test('head aim: facing the camera aims at the face position; turning moves the aim', () => {
+  // column-major 4x4: forward (col 2) and position (col 3, cm, camera looks down -z)
+  const pose = (fx, fy) => { const f = Math.hypot(fx, fy, 1); return [1, 0, 0, 0, 0, 1, 0, 0, fx / f, fy / f, 1 / f, 0, 2, -3, -40, 1]; };
+  const a = headAim(pose(0, 0)); near(a.aimX, 2, 1e-9, 'x'); near(a.aimY, -3, 1e-9, 'y'); near(a.dist, 40, 1e-9, 'dist');
+  const b = headAim(pose(0.1, 0)); near(b.aimX, 2 + 4, 1e-9, 'turned 0.1 rad-ish over 40 cm');
+  assert.equal(gazeFeatures(eyesFace(0), pose(0, 0), 640, 480).length, 5);
+});
+
+test('gaze model: fits calibration samples and predicts the right dot', () => {
+  const gm = new GazeModel({ lambda: 0.01 });
+  for (const [fx, fy] of CALIB_POINTS) for (let k = 0; k < 15; k++) {
+    const jit = () => (Math.random() - 0.5) * 0.02;
+    gm.addCalib([fx * 20 - 10 + jit(), fy * 12 - 6 + jit(), jit(), jit(), 0.3], [fx, fy]);
+  }
+  assert.ok(gm.fit(), 'fitted');
+  const p = gm.predict([0.9 * 20 - 10, 0.12 * 12 - 6, 0, 0, 0.3]);
+  near(p[0], 0.9, 0.02, 'x'); near(p[1], 0.12, 0.02, 'y');
+  assert.ok(gm.error < 0.02, `error ${gm.error}`);
 });
 
 console.log(`${n} unit tests passed`);

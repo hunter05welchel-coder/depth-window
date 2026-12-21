@@ -11,7 +11,7 @@ async function create(files, modelPath, delegate) {
     runningMode: 'VIDEO',
     numFaces: 1,
     outputFaceBlendshapes: false,
-    outputFacialTransformationMatrixes: false,
+    outputFacialTransformationMatrixes: true, // head pose, for head aiming
   });
 }
 
@@ -33,7 +33,8 @@ self.onmessage = async (e) => {
     try {
       if (!detector) return;
       const res = detector.detectForVideo(bitmap, timestamp);
-      self.postMessage({ type: 'landmarks', landmarks: res.faceLandmarks?.[0] || null, timestamp });
+      const m = res.facialTransformationMatrixes?.[0];
+      self.postMessage({ type: 'landmarks', landmarks: res.faceLandmarks?.[0] || null, pose: m ? Array.from(m.data) : null, timestamp });
     } catch (err) {
       self.postMessage({ type: 'landmarks', landmarks: null, timestamp, error: String(err && err.message || err) });
     } finally {

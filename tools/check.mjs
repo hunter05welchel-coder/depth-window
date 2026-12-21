@@ -214,11 +214,11 @@ if (want(7) && fs.existsSync(FACE)) {
   await page.click('#startCam');
   try {
     await page.waitForSelector('#calIntro:not([hidden])', { timeout: 150000 });
-    ok(`gaze model loaded (WebEyeTrack) after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    ok(`face tracker loaded, calibration offered after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     await page.waitForFunction(() => JSON.parse(render_game_to_text()).status === 'tracking', null, { timeout: 60000 });
     await page.waitForTimeout(1500);
     const g0 = (await text(page)).gaze;
-    ok(`synthetic face: status tracking (eyes ${g0.eyes}, openness ${g0.ear && g0.ear.map((v) => v.toFixed(2)).join('/')})`);
+    ok(`synthetic face: status tracking (eye openness ${g0.open && g0.open.map((v) => v.toFixed(2)).join('/')}, ${g0.trackFps} tracking fps)`);
     await page.screenshot({ path: `${SHOTS}/calib-intro.png` });
     await page.tap('#calStart');
     for (let i = 1; i <= 9; i++) {
@@ -226,10 +226,17 @@ if (want(7) && fs.existsSync(FACE)) {
       await dot.waitFor({ state: 'visible' });
       if (i === 2) await page.screenshot({ path: `${SHOTS}/calib-dot.png` });
       await dot.tap({ force: true }); // the dot pulses, so it never counts as 'stable'
-      await page.waitForFunction((n) => JSON.parse(render_game_to_text()).gaze.calibrated >= n, i, { timeout: 30000 });
-      await page.waitForTimeout(350); // WebEyeTrack ignores taps closer than 300 ms
+      try {
+        await page.waitForFunction((n) => JSON.parse(render_game_to_text()).gaze.calibrated >= n, i, { timeout: 6000 });
+      } catch {
+        // Too few frames in the window (slow headless GPU): tap again, like a person would.
+        await dot.tap({ force: true });
+        await page.waitForFunction((n) => JSON.parse(render_game_to_text()).gaze.calibrated >= n, i, { timeout: 8000 });
+      }
     }
-    ok('9-dot calibration completed (9 samples stored)');
+    const gc = (await text(page)).gaze;
+    if (!gc.ready) fail(`gaze model not ready after calibration (${gc.samples} samples)`);
+    else ok(`9-dot calibration: gaze model fitted on ${gc.samples} samples`);
     // Head moves left/right in the video: the eye position must follow.
     const xs = [];
     for (let i = 0; i < 16; i++) { xs.push((await text(page)).eye.x); await page.waitForTimeout(250); }
