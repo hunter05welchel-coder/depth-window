@@ -15,5 +15,9 @@ export const CFG = {
   dragCmPerPx: 0.09,       // no-camera mode: head move per pointer px
   roomDepthScale: 1.25,    // grid room depth = this * longest screen side
   popOutScale: 1,          // multiplier on how far objects float in front of the glass
-  maxDpr: 2,
+  maxDpr: { desktop: 2, phone: 1.5 }, // starting render resolution cap
+  minDpr: 0.75,            // adaptive quality never drops below this
+  targetFps: 50,           // below this, resolution steps down (then shadows turn off)
+  predictMaxMs: 90,        // how far ahead to extrapolate head motion between tracking results
+  followRate: 30,          // per-second easing toward the predicted head position (removes steps)
 };

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from '../lib/three.core.js';
 import { IrisEye, irisSizePx, focalPx, cameraOffset, eyeToScreen, frustum, IRIS_DIAMETER_CM } from '../src/headmath.js';
-import { OneEuro } from '../src/filter.js';
+import { OneEuro, Predictor } from '../src/filter.js';
 
 let n = 0;
 const near = (a, b, eps, msg) => { assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`); };
@@ -118,6 +118,27 @@ test('One Euro filter: steady when still, follows a real move', () => {
   assert.ok(Math.abs(v - 10) < 0.15, `jitter damped (${v})`);
   for (let i = 0; i < 15; i++) v = f.filter(20, 1 / 30); // half a second after a 10 cm move
   assert.ok(v > 19, `caught up (${v})`);
+});
+
+test('tracking at 20 Hz still moves smoothly at 60 fps (prediction + easing)', () => {
+  // Head sweeps at 20 cm/s. Results every 50 ms, screen every 16.7 ms.
+  const run = (smooth) => {
+    const pr = new Predictor(90);
+    let eye = 0, lastStep = 0; const steps = [];
+    for (let f = 0; f < 120; f++) {
+      const now = f * (1000 / 60);
+      if (f % 3 === 0) { pr.push({ x: 20 * now / 1000, y: 0, z: 50 }, now); lastStep = 20 * now / 1000; }
+      const prev = eye;
+      if (smooth) eye += (pr.sample(now).x - eye) * (1 - Math.exp(-(1 / 60) * 30));
+      else eye = lastStep;
+      if (f > 30) steps.push(eye - prev);
+    }
+    const mean = steps.reduce((a, b) => a + b, 0) / steps.length;
+    return Math.sqrt(steps.reduce((a, b) => a + (b - mean) ** 2, 0) / steps.length) / mean;
+  };
+  const raw = run(false), smoothed = run(true);
+  assert.ok(raw > 1, `raw stepping is choppy (${raw.toFixed(2)})`);
+  assert.ok(smoothed < 0.1, `smoothed motion is even frame to frame (${smoothed.toFixed(3)})`);
 });
 
 console.log(`${n} unit tests passed`);

@@ -63,7 +63,7 @@ const MATS = {
 
 function geometry(shape, s) {
   switch (shape) {
-    case 'knot': return new THREE.TorusKnotGeometry(s * 0.62, s * 0.2, 160, 24);
+    case 'knot': return new THREE.TorusKnotGeometry(s * 0.62, s * 0.2, 128, 16);
     case 'crystal': return new THREE.IcosahedronGeometry(s, 0);
     case 'ring': return new THREE.TorusGeometry(s * 0.8, s * 0.24, 32, 96);
     case 'sphere': return new THREE.SphereGeometry(s, 48, 32);
@@ -91,8 +91,8 @@ export function createGridScene(renderer) {
 
   const key = new THREE.DirectionalLight(0xffffff, 2.4);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.radius = 4;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.radius = 3;
   scene.add(key, key.target);
 
   function wallMesh(w, h, cell, material) {
@@ -170,8 +170,9 @@ export function createGridScene(renderer) {
     for (const O of OBJECTS) {
       const s = base * O.size;
       const m = MATS[O.mat];
-      const mesh = new THREE.Mesh(geometry(O.shape, s), new THREE.MeshPhysicalMaterial({
-        color: m.color, metalness: 1, roughness: m.roughness, clearcoat: O.mat === 'chrome' ? 0 : 0.6, clearcoatRoughness: 0.08,
+      // Standard (not Physical) material: same chrome look from the environment map, far cheaper on phones.
+      const mesh = new THREE.Mesh(geometry(O.shape, s), new THREE.MeshStandardMaterial({
+        color: m.color, metalness: 1, roughness: m.roughness,
         flatShading: ['crystal', 'octa', 'dodeca'].includes(O.shape),
       }));
       mesh.castShadow = mesh.receiveShadow = true;

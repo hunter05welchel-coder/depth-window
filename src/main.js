@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { CFG } from './config.js';
 import { frameCorners } from '../lib/addons/CameraUtils.js';
 import { IrisEye, cameraOffset, eyeToScreen, clamp } from './headmath.js';
-import { OneEuro3 } from './filter.js';
+import { OneEuro3, Predictor } from './filter.js';
 import { createGridScene } from './scenes/grid.js';
 
 const $ = (id) => document.getElementById(id);
@@ -50,14 +50,16 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
 renderer.toneMappingExposure = 1;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 const camera = new THREE.PerspectiveCamera();
 const scenes = [createGridScene(renderer)];
 let active = scenes[0];
 
+// Adaptive quality: start at a sensible resolution, step down if the frame rate is low.
+let dpr = Math.min(devicePixelRatio || 1, CFG.maxDpr[KIND]);
 function resize() {
   const w = innerWidth, h = innerHeight;
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, CFG.maxDpr));
+  renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   state.W = w * settings.cmPerPx;
   state.H = h * settings.cmPerPx;
@@ -82,6 +84,7 @@ function applyCamera() {
 let tracker = null;
 const filt = new OneEuro3(CFG.filter);
 const irisEye = new IrisEye();
+const track = new Predictor(CFG.predictMaxMs);
 let lastDetect = 0;
 const video = $('cam');
 
@@ -117,17 +120,21 @@ function updateHead(now, dt) {
   if (state.mode === 'camera' && tracker) {
     if (tracker.update()) {
       if (tracker.landmarks) {
-        if (!state.faceSeen) { state.faceSeen = true; state.reacquireAt = now; filt.reset(); irisEye.reset(); lastDetect = 0; }
-        ingestLandmarks(tracker.landmarks, video.videoWidth, video.videoHeight, now);
+        if (!state.faceSeen) { state.faceSeen = true; state.reacquireAt = now; filt.reset(); irisEye.reset(); lastDetect = 0; track.reset(); }
+        if (ingestLandmarks(tracker.landmarks, video.videoWidth, video.videoHeight, now)) {
+          track.push(eyeToScreen(state.camEye, camOffset(), state.center, settings.strength), now);
+        }
       } else if (now - tracker.lastSeen > CFG.lostFaceMs) {
         state.faceSeen = false;
       }
     }
-    if (state.faceSeen && state.camEye) {
-      const target = eyeToScreen(state.camEye, camOffset(), state.center, settings.strength);
-      // Glide in for a quarter second after the face is (re)found, then follow exactly.
-      const k = Math.min(1, (now - state.reacquireAt) / 250);
-      easeEye(target, k < 1 ? k * 0.35 : 1);
+    const target = state.faceSeen ? track.sample(now) : null;
+    if (target) {
+      target.z = clamp(target.z, CFG.minDistCm, CFG.maxDistCm);
+      // Glide in for a quarter second after the face is (re)found, then follow closely.
+      const r = Math.min(1, (now - state.reacquireAt) / 250);
+      const follow = 1 - Math.exp(-dt * CFG.followRate);
+      easeEye(target, r < 1 ? r * 0.35 * follow : follow);
       setStatus('tracking');
     } else {
       easeEye({ x: 0, y: 0, z: defaultDist }, 1 - Math.exp(-dt * CFG.returnRate));
@@ -181,6 +188,7 @@ function recenter() {
   if (state.mode === 'camera' && state.camEye && state.faceSeen) {
     const o = camOffset();
     state.center = { x: state.camEye.x + o.x, y: state.camEye.y + o.y };
+    track.reset();
     toast('Centered: this spot is now straight ahead');
   } else {
     state.manual = { x: 0, y: 0 };
@@ -314,6 +322,21 @@ addEventListener('resize', resize);
 screen.orientation?.addEventListener?.('change', resize);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) last = performance.now(); });
 
+function adapt() {
+  if (document.hidden || state.mode === 'test') return;
+  if (state.fps < CFG.targetFps) {
+    if (dpr > 1) { dpr = Math.max(1, dpr - 0.25); resize(); }
+    else if (renderer.shadowMap.enabled) {
+      renderer.shadowMap.enabled = false;
+      active.scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
+    } else if (dpr > CFG.minDpr) { dpr = Math.max(CFG.minDpr, dpr - 0.25); resize(); }
+  }
+  const el = $('stats');
+  if (el && !$('settings').hidden) {
+    el.textContent = `Screen ${state.fps} fps · tracking ${tracker ? tracker.rate : 0} fps (${tracker?.delegate || 'off'}) · quality ${dpr}x${renderer.shadowMap.enabled ? '' : ', no shadows'}`;
+  }
+}
+
 // ---------- loop ----------
 const STEP = 1 / 60;
 let acc = 0, last = performance.now(), manualClock = TEST, fpsAcc = 0, fpsN = 0;
@@ -330,7 +353,7 @@ function frame(now) {
     while (acc >= STEP) { state.t += STEP; acc -= STEP; }
     updateHead(now, dt);
     fpsAcc += dt; fpsN++;
-    if (fpsAcc > 1) { state.fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; }
+    if (fpsAcc > 1) { state.fps = Math.round(fpsN / fpsAcc); fpsAcc = 0; fpsN = 0; adapt(); }
   }
   render();
   requestAnimationFrame(frame);
@@ -344,7 +367,7 @@ window.advanceTime = (ms) => {
   render();
 };
 window.render_game_to_text = () => JSON.stringify({
-  mode: state.mode, status: state.status, scene: active.name, kind: KIND, delegate: tracker?.delegate || '',
+  mode: state.mode, status: state.status, scene: active.name, kind: KIND, delegate: tracker?.delegate || '', trackFps: tracker?.rate || 0, dpr, shadows: renderer.shadowMap.enabled,
   eye: { x: +state.eye.x.toFixed(2), y: +state.eye.y.toFixed(2), z: +state.eye.z.toFixed(2) },
   screenCm: { W: +state.W.toFixed(2), H: +state.H.toFixed(2) }, t: +state.t.toFixed(2), fps: state.fps,
 });

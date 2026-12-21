@@ -17,6 +17,8 @@ export class Tracker {
     this.fresh = false;      // a new result arrived since the last update()
     this.lastSeen = 0;       // performance.now() of the last result with a face
     this.delegate = '';
+    this.rate = 0;           // tracking results per second
+    this._n = 0; this._t0 = performance.now();
   }
 
   // Ask for the camera first so the permission prompt shows right away.
@@ -42,6 +44,9 @@ export class Tracker {
         else if (d.type === 'error') reject(new Error(d.message));
         else if (d.type === 'landmarks') {
           this.inFlight = false;
+          this._n++;
+          const now = performance.now();
+          if (now - this._t0 >= 1000) { this.rate = Math.round((this._n * 1000) / (now - this._t0)); this._n = 0; this._t0 = now; }
           this.landmarks = d.landmarks && d.landmarks.length >= 478 ? d.landmarks : null;
           this.fresh = true;
           if (this.landmarks) this.lastSeen = performance.now();
