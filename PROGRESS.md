@@ -8,9 +8,12 @@
 
 - Choppiness fix (2026-12-21): head motion extrapolated + eased between tracking results (Predictor), cheaper materials/shadows, adaptive resolution then shadows-off when under 50 fps, fps readout in Settings.
 
+- Eye gaze (2026-12-21): WebEyeTrack worker (MediaPipe + BlazeGaze CNN) feeds head tracking AND gaze; 9-dot calibration overlay; nearest-outline picking with dwell; glow halo + emissive, faster spin + wobble, floor shapes hop; gaze dot (toggle in Settings); recalibrate in Settings. Falls back to head-only worker if the gaze model fails. Verified end to end with a synthetic face video (calibration 9/9, head swing, gaze on).
+
 ## Next
 - Hunter tests real face tracking on phone + Chromebook (feel, distance accuracy, jitter).
-- Scenes 2-4 (space, underwater, tiny world), then eye gaze aiming.
+- Hunter tests gaze on phone; check the Settings fps line (gaze adds a CNN per frame).
+- Scenes 2-4 (space, underwater, tiny world).
 
 ## Known issues
 - Claude artifacts block the camera; the real version lives on GitHub Pages.

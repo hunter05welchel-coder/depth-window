@@ -9,3 +9,5 @@
 - 2026-12-21: "The grid should also be a white room with black lines"
 - 2026-12-21: "Use real code and software that are used to do this same thing, open source" (reference: ElstonWorks short "I Turned My Monitor Into a 3D Window Using a Webcam") -> built on MediaPipe Face Landmarker, three.js CameraUtils.frameCorners (Kooima), True3D Labs Window Mode tracking method (MIT).
 - 2026-12-21: Hosting: public GitHub repo depth-window + GitHub Pages (camera is blocked in Claude artifacts).
+- 2026-12-21: Phone feels smoother after the fix; "doesn't detect what or where I'm looking at" -> gaze: glow/highlight + shape reacts (spins faster, wobbles) + gaze dot; 9-dot calibration.
+- 2026-12-21: Gaze engine: WebEyeTrack (MIT, Vanderbilt et al., 2025) vendored; its worker also supplies the head landmarks (one face model).

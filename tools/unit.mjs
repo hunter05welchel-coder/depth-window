@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from '../lib/three.core.js';
 import { IrisEye, irisSizePx, focalPx, cameraOffset, eyeToScreen, frustum, IRIS_DIAMETER_CM } from '../src/headmath.js';
 import { OneEuro, Predictor } from '../src/filter.js';
+import { pickTarget, GazeSelector, CALIB_POINTS } from '../src/gaze.js';
 
 let n = 0;
 const near = (a, b, eps, msg) => { assert.ok(Math.abs(a - b) <= eps, `${msg}: ${a} vs ${b}`); };
@@ -139,6 +140,30 @@ test('tracking at 20 Hz still moves smoothly at 60 fps (prediction + easing)', (
   const raw = run(false), smoothed = run(true);
   assert.ok(raw > 1, `raw stepping is choppy (${raw.toFixed(2)})`);
   assert.ok(smoothed < 0.1, `smoothed motion is even frame to frame (${smoothed.toFixed(3)})`);
+});
+
+test('gaze picks the nearest shape outline, within tolerance only', () => {
+  const T = [{ id: 0, x: 100, y: 100, r: 30 }, { id: 1, x: 300, y: 100, r: 60 }];
+  assert.equal(pickTarget(T, 110, 105, 40).id, 0, 'inside shape 0');
+  assert.equal(pickTarget(T, 230, 100, 40).id, 1, 'near the big outline of shape 1');
+  assert.equal(pickTarget(T, 200, 400, 40), null, 'nothing near');
+});
+
+test('gaze selector: dwell before switching, brief miss keeps the highlight', () => {
+  const s = new GazeSelector({ dwellMs: 200, releaseMs: 350 });
+  assert.equal(s.update({ id: 2 }, 0), null);
+  assert.equal(s.update({ id: 2 }, 150), null, 'not yet');
+  assert.equal(s.update({ id: 2 }, 210), 2, 'after dwell');
+  assert.equal(s.update({ id: 5 }, 260), 2, 'single noisy sample elsewhere does not flip');
+  assert.equal(s.update({ id: 2 }, 280), 2);
+  assert.equal(s.update(null, 300), 2, 'brief miss keeps it');
+  assert.equal(s.update(null, 700), null, 'released after looking away');
+});
+
+test('9 calibration points, all on screen and distinct', () => {
+  assert.equal(CALIB_POINTS.length, 9);
+  assert.equal(new Set(CALIB_POINTS.map((p) => p.join())).size, 9);
+  for (const [x, y] of CALIB_POINTS) assert.ok(x > 0 && x < 1 && y > 0 && y < 1);
 });
 
 console.log(`${n} unit tests passed`);

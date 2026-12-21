@@ -38,6 +38,14 @@ function contactTexture() {
   });
 }
 
+function haloTexture() {
+  return canvasTex(128, (g, s) => {
+    const gr = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, s, s);
+  });
+}
+
 // Fractions of the room: x of W, y of H, z of depth (negative = behind the glass).
 // size is relative to the base size; floor:true sits on the floor and stays still.
 const OBJECTS = [
@@ -84,6 +92,7 @@ export function createGridScene(renderer) {
 
   const gridTex = gridTexture();
   const contactTex = contactTexture();
+  const haloTex = haloTexture();
   const root = new THREE.Group();
   scene.add(root);
   const objects = [];
@@ -146,7 +155,7 @@ export function createGridScene(renderer) {
   function build(W, H) {
     for (const c of [...root.children]) {
       root.remove(c);
-      c.traverse((o) => { o.geometry?.dispose(); if (o.material?.map !== contactTex) o.material?.map?.dispose?.(); o.material?.dispose?.(); });
+      c.traverse((o) => { o.geometry?.dispose(); if (o.material?.map !== contactTex && o.material?.map !== haloTex) o.material?.map?.dispose?.(); o.material?.dispose?.(); });
     }
     objects.length = 0;
     const D = CFG.roomDepthScale * Math.max(W, H);
@@ -180,6 +189,13 @@ export function createGridScene(renderer) {
       const y = O.floor ? -H / 2 + restHeight(O.shape, s) : O.y * H;
       mesh.position.set(O.x * W, y, z);
       if (O.turn) mesh.rotation.y = O.turn;
+      // Gaze glow: the shape's own color, lit up while you look at it.
+      mesh.material.emissive = new THREE.Color(m.color);
+      mesh.material.emissiveIntensity = 0;
+      // Soft colored halo behind the shape, faded in while you look at it.
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color: m.color, transparent: true, opacity: 0, depthWrite: false }));
+      halo.scale.setScalar(s * 3.4);
+      mesh.add(halo);
       root.add(mesh);
       if (O.floor) {
         // Soft contact shadow so floor pieces sit on the floor instead of hovering.
@@ -189,21 +205,54 @@ export function createGridScene(renderer) {
         c.position.set(O.x * W, -H / 2 + 0.03, z);
         root.add(c);
       }
-      objects.push({ mesh, baseY: y, floor: !!O.floor, spin: O.spin || [0, 0], phase: objects.length * 1.7, amp: H * 0.014, pop: z > 0 });
+      const reach = { knot: 0.85, ring: 1.05, cube: 0.95 }[O.shape] || 1;
+      objects.push({
+        mesh, halo, name: `${O.mat} ${O.shape}`, baseY: y, floor: !!O.floor, spin: O.spin || [0, 0],
+        phase: objects.length * 1.7, amp: H * 0.014, pop: z > 0, r: s * reach,
+        turn: O.turn || 0, look: 0, spinT: 0, extraTurn: 0,
+      });
     }
   }
 
-  function update(t, eye) {
-    for (const o of objects) {
-      if (o.floor) continue;
+  // gazeId = index of the shape being looked at (or null). Each shape eases its own
+  // 'look' amount 0..1: it glows, spins up to 4x faster and wobbles while looked at.
+  function update(t, eye, dt = 1 / 60, gazeId = null) {
+    const ease = 1 - Math.exp(-dt * 8);
+    objects.forEach((o, i) => {
+      o.look += ((i === gazeId ? 1 : 0) - o.look) * ease;
+      o.mesh.material.emissiveIntensity = o.look * 0.6;
+      o.halo.material.opacity = o.look * 0.8;
+      o.halo.visible = o.look > 0.01;
+      const wobble = Math.sin(t * 11 + o.phase) * 0.18 * o.look;
+      if (o.floor) {
+        o.extraTurn += dt * 2.5 * o.look;
+        o.mesh.rotation.set(0, o.turn + o.extraTurn, wobble * 0.7);
+        o.mesh.position.y = o.baseY + Math.abs(Math.sin(t * 7)) * dims.H * 0.02 * o.look;
+        return;
+      }
+      o.spinT += dt * (1 + 3 * o.look);
       o.mesh.position.y = o.baseY + Math.sin(t * 0.8 + o.phase) * o.amp;
-      o.mesh.rotation.x = t * o.spin[0] + o.phase;
-      o.mesh.rotation.y = t * o.spin[1] + o.phase;
-    }
+      o.mesh.rotation.set(o.spinT * o.spin[0] + o.phase, o.spinT * o.spin[1] + o.phase, wobble);
+    });
     // Light haze from the eye: the far end of the room is a touch softer.
     scene.fog.near = eye.z + dims.D * 0.3;
     scene.fog.far = eye.z + dims.D * 7;
   }
 
-  return { name: 'Grid room', scene, build, update, get dims() { return dims; }, objects };
+  // Each shape's centre and outline radius on screen (px), for gaze picking.
+  const _c = new THREE.Vector3(), _e = new THREE.Vector3();
+  function screenTargets(camera, wPx, hPx) {
+    const out = [];
+    objects.forEach((o, i) => {
+      _c.copy(o.mesh.position).project(camera);
+      if (_c.z > 1 || _c.z < -1) return;
+      _e.copy(o.mesh.position); _e.x += o.r; _e.project(camera);
+      const x = (_c.x + 1) / 2 * wPx, y = (1 - _c.y) / 2 * hPx;
+      const r = Math.abs((_e.x - _c.x) / 2 * wPx);
+      out.push({ id: i, x, y, r });
+    });
+    return out;
+  }
+
+  return { name: 'Grid room', scene, build, update, screenTargets, get dims() { return dims; }, objects };
 }

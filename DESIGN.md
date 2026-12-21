@@ -30,8 +30,12 @@ Both ways: rooms go back behind the screen, a few objects float in front of it (
 - Keyboard: R recenter, C camera preview, 1-4 scenes, arrows nudge the virtual head in no-camera mode. No F-keys.
 - Touch: drag in no-camera mode; on-screen buttons >= 44 px.
 
+## Eye gaze (built)
+- WebEyeTrack: BlazeGaze CNN on the eye patch + head pose, personalised by a 9-dot calibration.
+- Looking at a shape: it glows (emissive + colored halo), spins up to 4x faster and wobbles; floor shapes turn and hop. A gaze dot shows where it thinks you look.
+- Picking is forgiving: nearest on-screen outline within ~12% of the screen, 200 ms dwell, 350 ms release.
+
 ## Later list
-- Eye gaze aiming: rough gaze from iris position within the eye + blendshapes highlights the object you look at.
 - Scenes 2-4.
 
 ## Open questions

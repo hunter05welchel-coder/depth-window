@@ -90,6 +90,9 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #2a6b
 #settings label span{float:right;color:var(--dim);font-weight:400}
 #settings input[type=range]{width:100%;accent-color:var(--acc);height:32px}
 #settings p{margin:2px 0 0;font-size:13px;color:var(--dim)}
+#settings label.row{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:10px}
+#settings label.row input{width:22px;height:22px;accent-color:var(--acc)}
+.setbtn{margin-top:8px;min-height:44px;width:100%;border-radius:10px;border:0;background:var(--acc);color:#fff;font-weight:600}
 #resetSettings{margin-top:16px;min-height:44px;width:100%;border-radius:10px;border:1px solid var(--line);background:transparent}
 </style>
 <div id="settings" hidden>
@@ -102,8 +105,33 @@ button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid #2a6b
   <p>Match your real screen width for the most convincing depth.</p>
   <label for="smooth">Smoothing <span id="smoothVal"></span></label>
   <input id="smooth" type="range" min="0" max="1" step="0.05">
+  <label class="row"><input id="gazeDotToggle" type="checkbox"> Show gaze dot</label>
+  <button id="calibBtn" class="setbtn" hidden>Calibrate gaze (9 dots)</button>
   <button id="resetSettings">Reset to defaults</button>
   <p id="stats" style="margin-top:12px"></p>
+</div>
+
+<style>
+#gazeDot{position:fixed;left:-11px;top:-11px;width:22px;height:22px;border-radius:50%;border:3px solid #fff;background:rgba(42,107,255,.55);box-shadow:0 0 0 2px rgba(18,20,24,.35),0 4px 12px rgba(18,20,24,.25);pointer-events:none;will-change:transform}
+#calib{position:fixed;inset:0;background:rgba(243,244,246,.72);backdrop-filter:blur(2px)}
+#calIntro{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(400px,calc(100% - 32px));background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 20px 50px rgba(18,20,24,.18)}
+#calIntro h2{margin:0 0 6px;font-size:24px}
+#calIntro p{margin:0 0 16px;color:var(--dim)}
+#calDot{position:absolute;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;border:0;background:radial-gradient(circle,#e8243c 0 7px,rgba(232,36,60,.18) 8px 100%);box-shadow:0 0 0 2px #e8243c inset;animation:pulse 1.2s ease-in-out infinite}
+#calDot.busy{opacity:.4}
+@keyframes pulse{50%{transform:scale(.8)}}
+#calMsg{position:absolute;left:50%;top:32%;transform:translateX(-50%);width:min(420px,calc(100% - 32px));text-align:center;font-weight:600;font-size:16px}
+</style>
+<div id="gazeDot" hidden></div>
+<div id="calib" hidden>
+  <div id="calIntro">
+    <h2>Calibrate your gaze</h2>
+    <p>Hold your phone still. Look straight at each red dot and tap it. 9 dots, about 20 seconds.</p>
+    <button class="primary" id="calStart">Start</button>
+    <button class="ghost" id="calSkip">Skip for now</button>
+  </div>
+  <button id="calDot" aria-label="Calibration dot" hidden></button>
+  <div id="calMsg"></div>
 </div>
 
 <script type="module" src="./src/main.js"></script>

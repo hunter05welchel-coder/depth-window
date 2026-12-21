@@ -26,6 +26,8 @@ const VPS = [
   { n: 'phone-app', w: 590, h: 262, t: true },
   { n: 'phone-portrait', w: 412, h: 915, t: true },
 ];
+const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null; // e.g. ONLY=6,7
+const want = (n) => !ONLY || ONLY.includes(String(n));
 const failures = [];
 const fail = (m) => { failures.push(m); console.log('FAIL -', m); };
 const ok = (m) => console.log('ok -', m);
@@ -40,7 +42,7 @@ const text = async (page) => JSON.parse(await page.evaluate(() => render_game_to
 const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; for (let i = 0; i < a.length; i += 97) if (a[i] !== b[i]) d++; return d > 50; };
 
 // 1) Start screen + no-camera mode with forced head positions, on all viewports.
-{
+if (want(1)) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
   for (const vp of VPS) {
     const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, hasTouch: !!vp.t, isMobile: !!vp.t, deviceScaleFactor: vp.t ? 2 : 1 });
@@ -82,7 +84,7 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
 }
 
 // 2) Full chain in the page: synthetic landmarks -> eye position.
-{
+if (want(2)) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   const errors = watch(page, 'ingest');
@@ -114,7 +116,7 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
 }
 
 // 3) Real camera path with Chrome's fake webcam: camera opens, MediaPipe loads from local files.
-{
+if (want(3)) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: [...GL, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   await ctx.grantPermissions(['camera']);
@@ -142,7 +144,7 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
 }
 
 // 4) Camera refused (like inside a Claude artifact): must fall back to no-camera mode.
-{
+if (want(4)) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
   const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
   await page.addInitScript(() => {
@@ -159,7 +161,7 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
 }
 
 // 5) No WebGL at all: the start card explains instead of leaving dead buttons.
-{
+if (want(5)) {
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
   const page = await browser.newPage({ viewport: { width: 412, height: 915 } });
   await page.addInitScript(() => {
@@ -172,6 +174,80 @@ const differs = (a, b) => { if (a.length !== b.length) return true; let d = 0; f
   const dis = await page.locator('#startManual').isDisabled();
   if (!/WebGL/.test(msg) || !dis) fail(`no-WebGL message missing (${msg})`); else ok('no WebGL: start card explains it');
   await browser.close();
+}
+
+// 6) Forced gaze point: the shape under it is picked, glows and reacts.
+if (want(6)) {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: GL });
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
+  const errors = watch(page, 'gaze');
+  await page.goto(URL0 + '?test');
+  await page.click('#startManual');
+  await page.evaluate(() => { __test.setHead(0, 0, 55); });
+  const T = await page.evaluate(() => __test.screenTargets());
+  const t = T[1]; // red crystal
+  await page.evaluate(([x, y]) => __test.setGaze(x, y), [t.x, t.y]);
+  await page.evaluate(() => advanceTime(800));
+  const s1 = await text(page);
+  const glow = await page.evaluate(() => __test.state && document.getElementById('gazeDot').hidden);
+  await page.locator('#view').screenshot({ path: `${SHOTS}/gaze-forced.png` });
+  if (!s1.lookingAt || !/crystal/.test(s1.lookingAt)) fail(`forced gaze did not pick the crystal (${s1.lookingAt})`);
+  else ok(`forced gaze picks "${s1.lookingAt}"`);
+  if (glow) fail('gaze dot hidden while gaze is on');
+  await page.evaluate(() => { __test.setGaze(5, 5); advanceTime(800); });
+  const s2 = await text(page);
+  if (s2.lookingAt !== null) fail(`looking at empty corner should release (${s2.lookingAt})`); else ok('looking away releases the highlight');
+  if (errors.length) fail(errors.join(' | '));
+  await browser.close();
+}
+
+// 7) Real pipeline with a synthetic face video (if available): head tracking + gaze + 9-dot calibration.
+const FACE = process.env.FACE_Y4M || '/home/claude/testmedia/face.y4m';
+if (want(7) && fs.existsSync(FACE)) {
+  const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: [...GL, '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', `--use-file-for-fake-video-capture=${FACE}`] });
+  const ctx = await browser.newContext({ viewport: { width: 412, height: 915 }, hasTouch: true, isMobile: true });
+  await ctx.grantPermissions(['camera']);
+  const page = await ctx.newPage();
+  const errors = watch(page, 'face');
+  const t0 = Date.now();
+  await page.goto(URL0);
+  await page.click('#startCam');
+  try {
+    await page.waitForSelector('#calIntro:not([hidden])', { timeout: 150000 });
+    ok(`gaze model loaded (WebEyeTrack) after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    await page.waitForFunction(() => JSON.parse(render_game_to_text()).status === 'tracking', null, { timeout: 60000 });
+    ok('synthetic face: status tracking');
+    await page.screenshot({ path: `${SHOTS}/calib-intro.png` });
+    await page.tap('#calStart');
+    for (let i = 1; i <= 9; i++) {
+      const dot = page.locator('#calDot');
+      await dot.waitFor({ state: 'visible' });
+      if (i === 2) await page.screenshot({ path: `${SHOTS}/calib-dot.png` });
+      await dot.tap({ force: true }); // the dot pulses, so it never counts as 'stable'
+      await page.waitForFunction((n) => JSON.parse(render_game_to_text()).gaze.calibrated >= n, i, { timeout: 30000 });
+      await page.waitForTimeout(350); // WebEyeTrack ignores taps closer than 300 ms
+    }
+    ok('9-dot calibration completed (9 samples stored)');
+    // Head moves left/right in the video: the eye position must follow.
+    const xs = [];
+    for (let i = 0; i < 16; i++) { xs.push((await text(page)).eye.x); await page.waitForTimeout(250); }
+    const range = Math.max(...xs) - Math.min(...xs);
+    if (range < 2) fail(`head tracking from gaze worker barely moves (${range.toFixed(2)} cm)`);
+    else ok(`head tracking follows the face: eye x swings ${range.toFixed(1)} cm`);
+    const s = await text(page);
+    if (!s.gaze.on) fail('gaze not on after calibration'); else ok(`gaze on at (${s.gaze.x}, ${s.gaze.y}) px, looking at ${s.lookingAt}`);
+    await page.screenshot({ path: `${SHOTS}/face-gaze.png` });
+    await page.evaluate(() => document.getElementById('settingsBtn').click());
+    await page.waitForTimeout(1200);
+    console.log('   stats:', await page.locator('#stats').textContent());
+  } catch (err) {
+    fail(`synthetic face run: ${err.message.split('\n')[0]} | state ${JSON.stringify(await text(page).catch(() => ({})))}`);
+  }
+  const real = errors.filter((m) => !/INFO:|Created TensorFlow Lite|gl_context|OpenGL error checking|Graph successfully|was not found in|tfjs|Hi there|platform browser/.test(m));
+  if (real.length) fail(real.join(' | ')); else ok('synthetic face run: no console errors');
+  await browser.close();
+} else {
+  console.log('skip - synthetic face video not found');
 }
 
 server.close();

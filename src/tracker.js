@@ -1,8 +1,12 @@
-// Webcam + MediaPipe Face Landmarker running in a Web Worker (landmark-worker.js).
-// Produces raw landmarks; the head math lives in headmath.js.
+// Webcam + face/gaze tracking in a Web Worker.
+// Preferred: WebEyeTrack's worker (lib/webeyetrack/gaze-worker.js), which gives the
+// face landmarks for the 3D window AND a gaze point, from one face model.
+// Fallback: landmark-worker.js (head tracking only) if the gaze model can't start.
 
-const WASM = new URL('../lib/mediapipe/wasm', import.meta.url).href;
+const LIB = new URL('../lib/', import.meta.url).href;
+const WASM = LIB + 'mediapipe/wasm';
 const MODEL = new URL('../models/face_landmarker.task', import.meta.url).href;
+const GAZE_INIT_TIMEOUT_MS = 30000;
 
 export class Tracker {
   constructor(video) {
@@ -14,11 +18,15 @@ export class Tracker {
     this.lastVideoTime = -1;
     this.lastTs = 0;
     this.landmarks = null;   // latest face (array of {x,y,z}) or null
+    this.gaze = null;        // latest gaze point [x, y] in [-0.5, 0.5], +y down; null if none
+    this.hasGaze = false;    // true when the gaze model is running
     this.fresh = false;      // a new result arrived since the last update()
     this.lastSeen = 0;       // performance.now() of the last result with a face
     this.delegate = '';
+    this.backend = '';
     this.rate = 0;           // tracking results per second
     this._n = 0; this._t0 = performance.now();
+    this._calib = null;      // resolver for a pending calibration sample
   }
 
   // Ask for the camera first so the permission prompt shows right away.
@@ -34,30 +42,52 @@ export class Tracker {
     await this.video.play();
   }
 
-  loadModel() {
+  async loadModel() {
+    try {
+      await this._start(LIB + 'webeyetrack/gaze-worker.js', { baseUrl: LIB + 'webeyetrack', wasmPath: WASM, modelPath: MODEL }, GAZE_INIT_TIMEOUT_MS);
+      this.hasGaze = true;
+    } catch (err) {
+      console.warn('gaze model unavailable, head tracking only:', err && err.message);
+      this.worker?.terminate();
+      await this._start(new URL('./landmark-worker.js', import.meta.url).href, { wasmPath: WASM, modelPath: MODEL }, GAZE_INIT_TIMEOUT_MS);
+      this.hasGaze = false;
+    }
+  }
+
+  _start(url, payload, timeoutMs) {
     return new Promise((resolve, reject) => {
-      this.worker = new Worker(new URL('./landmark-worker.js', import.meta.url), { type: 'module' });
-      this.worker.onerror = (e) => reject(new Error(e.message || 'worker failed'));
-      this.worker.onmessage = (e) => {
+      const w = new Worker(url, { type: 'module' });
+      this.worker = w;
+      const timer = setTimeout(() => reject(new Error('worker init timed out')), timeoutMs);
+      w.onerror = (e) => { clearTimeout(timer); reject(new Error(e.message || 'worker failed')); };
+      w.onmessage = (e) => {
         const d = e.data;
-        if (d.type === 'ready') { this.ready = true; this.delegate = d.delegate; resolve(); }
-        else if (d.type === 'error') reject(new Error(d.message));
-        else if (d.type === 'landmarks') {
-          this.inFlight = false;
-          this._n++;
-          const now = performance.now();
-          if (now - this._t0 >= 1000) { this.rate = Math.round((this._n * 1000) / (now - this._t0)); this._n = 0; this._t0 = now; }
-          this.landmarks = d.landmarks && d.landmarks.length >= 478 ? d.landmarks : null;
-          this.fresh = true;
-          if (this.landmarks) this.lastSeen = performance.now();
-        }
+        if (d.type === 'ready') {
+          clearTimeout(timer);
+          this.ready = true; this.delegate = d.delegate || ''; this.backend = d.backend || '';
+          resolve();
+        } else if (d.type === 'error') { clearTimeout(timer); reject(new Error(d.message)); }
+        else if (d.type === 'result' || d.type === 'landmarks') this._onResult(d);
+        else if (d.type === 'skipped') this.inFlight = false;
+        else if (d.type === 'calibrated') { const r = this._calib; this._calib = null; r?.(d.n); }
       };
-      this.worker.postMessage({ type: 'init', payload: { wasmPath: WASM, modelPath: MODEL } });
+      w.postMessage({ type: 'init', payload });
     });
   }
 
+  _onResult(d) {
+    this.inFlight = false;
+    this._n++;
+    const now = performance.now();
+    if (now - this._t0 >= 1000) { this.rate = Math.round((this._n * 1000) / (now - this._t0)); this._n = 0; this._t0 = now; }
+    this.landmarks = d.landmarks && d.landmarks.length >= 478 ? d.landmarks : null;
+    this.gaze = this.landmarks && d.gaze ? d.gaze : null;
+    this.fresh = true;
+    if (this.landmarks) this.lastSeen = now;
+  }
+
   // Call every animation frame. Sends the newest camera frame when the worker is free;
-  // returns true when a new landmark result has arrived since the last call.
+  // returns true when a new result has arrived since the last call.
   update() {
     const v = this.video;
     if (this.ready && !this.inFlight && v.readyState >= 2 && v.videoWidth && v.currentTime !== this.lastVideoTime) {
@@ -74,6 +104,19 @@ export class Tracker {
     this.fresh = false;
     return f;
   }
+
+  // Calibration sample: the person is looking at (x, y) in [-0.5, 0.5], +y down.
+  // Resolves with the number of stored samples (or -1 on failure).
+  calibrate(x, y) {
+    if (!this.hasGaze) return Promise.resolve(-1);
+    return new Promise((resolve) => {
+      this._calib = resolve;
+      this.worker.postMessage({ type: 'calib', payload: { x, y } });
+      setTimeout(() => { if (this._calib === resolve) { this._calib = null; resolve(-1); } }, 8000);
+    });
+  }
+
+  resetCalibration() { if (this.hasGaze) this.worker.postMessage({ type: 'resetCalib' }); }
 
   stop() {
     this.stream?.getTracks().forEach((t) => t.stop());
